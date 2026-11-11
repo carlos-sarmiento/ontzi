@@ -386,7 +386,7 @@ func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Cont
 		return fail(err)
 	}
 	// Step 6: wait for sshd.
-	if err := m.rt.WaitSSH(ctx, ip, m.cfg.Limits.BootTimeout.Duration); err != nil {
+	if err := m.rt.WaitSSH(ctx, vmID, ip, m.cfg.Limits.BootTimeout.Duration); err != nil {
 		return fail(err)
 	}
 	// Step 7: issue the key unless the grant was revoked meanwhile.

@@ -61,8 +61,9 @@ type Runtime interface {
 	RemoveLeftovers(ctx context.Context, vmID string) error
 	// PeakMemory reads the VM's QEMU cgroup memory.peak (0 if absent).
 	PeakMemory(vmID string) (int64, error)
-	// WaitSSH waits until ip:22 accepts TCP or the timeout ends.
-	WaitSSH(ctx context.Context, ip string, timeout time.Duration) error
+	// WaitSSH waits until ip:22 accepts TCP, the VM's task stops running,
+	// or the timeout ends.
+	WaitSSH(ctx context.Context, vmID, ip string, timeout time.Duration) error
 	// PullImage pulls the guest image into ontzi's namespace.
 	PullImage(ctx context.Context) error
 	// Ping checks containerd.

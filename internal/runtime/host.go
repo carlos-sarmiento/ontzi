@@ -505,13 +505,25 @@ func (h *Host) PeakMemory(vmID string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 }
 
-// WaitSSH polls ip:22 every 500 ms.
-func (h *Host) WaitSSH(ctx context.Context, ip string, timeout time.Duration) error {
-	return WaitTCP(ctx, net.JoinHostPort(ip, "22"), timeout)
+// WaitSSH polls ip:22 every 500 ms, and gives up at once when the VM's
+// task stops running (a guest that dies at boot must not cost the whole
+// boot timeout).
+func (h *Host) WaitSSH(ctx context.Context, vmID, ip string, timeout time.Duration) error {
+	return WaitTCP(ctx, net.JoinHostPort(ip, "22"), timeout, func(ctx context.Context) error {
+		running, err := h.VMRunning(ctx, vmID)
+		if err != nil {
+			return nil // unknown: keep waiting, the timeout still applies
+		}
+		if !running {
+			return fmt.Errorf("runtime: VM %s stopped before sshd accepted", vmID)
+		}
+		return nil
+	})
 }
 
-// WaitTCP polls addr every 500 ms until it accepts or timeout passes.
-func WaitTCP(ctx context.Context, addr string, timeout time.Duration) error {
+// WaitTCP polls addr every 500 ms until it accepts or timeout passes. A
+// non-nil alive check runs after each refused dial; its error ends the wait.
+func WaitTCP(ctx context.Context, addr string, timeout time.Duration, alive func(context.Context) error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		d := net.Dialer{Timeout: time.Second}
@@ -519,6 +531,11 @@ func WaitTCP(ctx context.Context, addr string, timeout time.Duration) error {
 		if err == nil {
 			conn.Close()
 			return nil
+		}
+		if alive != nil {
+			if aerr := alive(ctx); aerr != nil {
+				return aerr
+			}
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("runtime: %s not accepting after %s: %w", addr, timeout, err)

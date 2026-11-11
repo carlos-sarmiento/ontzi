@@ -171,7 +171,7 @@ func (f *fakeRuntime) VMs(context.Context) ([]string, error) {
 }
 func (f *fakeRuntime) RemoveLeftovers(context.Context, string) error { return nil }
 func (f *fakeRuntime) PeakMemory(string) (int64, error)              { return 123 << 20, nil }
-func (f *fakeRuntime) WaitSSH(context.Context, string, time.Duration) error {
+func (f *fakeRuntime) WaitSSH(context.Context, string, string, time.Duration) error {
 	if f.failBoot {
 		return fmt.Errorf("boot timeout")
 	}

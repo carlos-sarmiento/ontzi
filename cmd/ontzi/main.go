@@ -1,0 +1,152 @@
+// Command ontzi leases disposable Kata microVM build containers to agents.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	nr "github.com/carlos-sarmiento/nebartva/go/nebartvaresource"
+
+	"github.com/carlos-sarmiento/ontzi/internal/auth"
+	"github.com/carlos-sarmiento/ontzi/internal/config"
+	"github.com/carlos-sarmiento/ontzi/internal/keys"
+	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
+	"github.com/carlos-sarmiento/ontzi/internal/mcpapi"
+	"github.com/carlos-sarmiento/ontzi/internal/notify"
+	"github.com/carlos-sarmiento/ontzi/internal/runtime"
+	"github.com/carlos-sarmiento/ontzi/internal/sshproxy"
+	"github.com/carlos-sarmiento/ontzi/internal/store"
+)
+
+// version is set at build time (-ldflags "-X main.version=vYYYY.MM.DD").
+var version = "dev"
+
+func main() {
+	configPath := flag.String("config", "", "path of the configuration file")
+	flag.Parse()
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(*configPath, log); err != nil {
+		log.Error("ontzi stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(configPath string, log *slog.Logger) error {
+	if configPath == "" {
+		return errors.New("-config is required")
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	paths := runtime.DefaultHostPaths
+	if err := runtime.EnableMemoryController(paths.Cgroup); err != nil {
+		return fmt.Errorf("cgroup %s: %w", paths.Cgroup, err)
+	}
+	rt, err := runtime.NewHost(ctx, runtime.HostConfig{
+		ContainerdSocket: cfg.ContainerdSocket, KataConfig: cfg.KataConfig, GuestImage: cfg.GuestImage,
+		CNIConfDir: cfg.CNIConfDir, CNIBinDir: cfg.CNIBinDir, Paths: paths,
+	})
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	if err := rt.PullImage(ctx); err != nil {
+		return err
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "state", "ontzi.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	alerts := notify.New(cfg.NtfyTopic, log)
+	m := lifecycle.New(cfg, st, rt, alerts, log)
+	if err := m.EnsureDirs(); err != nil {
+		return err
+	}
+	m.SetLeftoverDirs(paths.KataVM, paths.KataSandboxes, paths.KataShared, paths.TaskDir)
+
+	hostKey, err := keys.LoadOrCreate(filepath.Join(cfg.DataDir, "state", "ssh_host_ed25519_key"), "ontzi-proxy")
+	if err != nil {
+		return err
+	}
+	proxy := sshproxy.New(st, m, hostKey, log)
+	m.SetSessionCloser(proxy)
+
+	authorizer := nr.NewAuthorizer(cfg.Nebartva)
+	policy, err := auth.ValidationPolicy()
+	if err != nil {
+		return err
+	}
+	_, sshPortStr, _ := net.SplitHostPort(cfg.ListenSSH)
+	sshPort, _ := strconv.Atoi(sshPortStr)
+	api := &mcpapi.Server{M: m, SSHHost: cfg.SSHHost, SSHPort: sshPort, PublicURL: cfg.PublicOrigin, Version: version, Log: log, IdentityFrom: auth.From}
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", nr.Middleware(authorizer, nr.MiddlewareOptions{Resolve: auth.Route, RejectOtherCredentials: true, Render: nr.JSONRPCRenderer})(api.Handler()))
+	mux.Handle("/transfers/", nr.Middleware(authorizer, nr.MiddlewareOptions{Resolve: auth.TransferRoute, RejectOtherCredentials: true})(api.TransferHandler()))
+	nr.RegisterCallbacks(mux, cfg.Nebartva, policy, auth.RevocationHook(m.RevokeGrant))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := rt.Ping(r.Context()); err != nil {
+			http.Error(w, "containerd unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte("ok\n"))
+	})
+
+	httpSrv := &http.Server{Addr: cfg.ListenMCP, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	sshL, err := net.Listen("tcp", cfg.ListenSSH)
+	if err != nil {
+		return err
+	}
+	httpL, err := net.Listen("tcp", cfg.ListenMCP)
+	if err != nil {
+		sshL.Close()
+		return err
+	}
+	errc := make(chan error, 2)
+	go func() { errc <- fmt.Errorf("ssh: %w", proxy.Serve(sshL)) }()
+	go func() { errc <- fmt.Errorf("http: %w", httpSrv.Serve(httpL)) }()
+	go m.RunReconciler(ctx, cfg.Limits.ReconcileInterval.Duration)
+	go func() {
+		t := time.NewTicker(6 * time.Hour)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := rt.PullImage(ctx); err != nil {
+					log.Error("guest image pull", "err", err)
+				}
+			}
+		}
+	}()
+	log.Info("ontzi started", "version", version, "mcp", cfg.ListenMCP, "ssh", cfg.ListenSSH)
+
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+	}
+	sshL.Close()
+	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	httpSrv.Shutdown(shut)
+	m.Wait()
+	return err
+}

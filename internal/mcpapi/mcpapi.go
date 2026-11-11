@@ -1,0 +1,289 @@
+// Package mcpapi serves ontzi's MCP tools (go-sdk, streamable HTTP,
+// stateless) behind the Nebartva middleware, plus the key download route.
+package mcpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/carlos-sarmiento/ontzi/internal/auth"
+	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
+	"github.com/carlos-sarmiento/ontzi/internal/store"
+)
+
+// Server holds what the tools need.
+type Server struct {
+	M         *lifecycle.Manager
+	SSHHost   string // public SSH host name
+	SSHPort   int
+	PublicURL string // https://ontzi.example.com
+	Version   string
+	Log       *slog.Logger
+	// IdentityFrom reads the verified caller (auth.From; tests replace it).
+	IdentityFrom func(context.Context) (auth.Identity, bool)
+}
+
+const bigJobs = "Use only for big jobs (full test suites, heavy builds); build on your own machine by default. Request about 4 hours and extend while working."
+
+// Handler is the /mcp handler (wrap it with the Nebartva middleware).
+func (s *Server) Handler() http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.server() },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+}
+
+type sshInfo struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	User string `json:"user"`
+}
+
+// IssuedOut is create, resume and restore's output.
+type IssuedOut struct {
+	ID          string  `json:"id"`
+	SSH         sshInfo `json:"ssh"`
+	KeyDownload string  `json:"key_download"`
+	LeaseEndsAt string  `json:"lease_ends_at"`
+	Clamped     bool    `json:"clamped"`
+}
+
+type createIn struct {
+	MemoryGiB       *int `json:"memory_gib,omitempty" jsonschema:"VM memory in GiB, 1-32, default 8"`
+	CPUs            *int `json:"cpus,omitempty" jsonschema:"vCPUs, 1-16, default 4"`
+	DurationMinutes *int `json:"duration_minutes,omitempty" jsonschema:"lease length in minutes, at least 15, default 240; clamped to your grant"`
+}
+
+type idIn struct {
+	ID string `json:"id" jsonschema:"container id (ctr_...)"`
+}
+
+type extendIn struct {
+	ID              string `json:"id" jsonschema:"container id"`
+	DurationMinutes *int   `json:"duration_minutes,omitempty" jsonschema:"new lease from now in minutes, at least 15, default 240"`
+}
+
+type restoreIn struct {
+	BackupID        string `json:"backup_id" jsonschema:"backup id (bak_...)"`
+	MemoryGiB       *int   `json:"memory_gib,omitempty"`
+	CPUs            *int   `json:"cpus,omitempty"`
+	DurationMinutes *int   `json:"duration_minutes,omitempty"`
+}
+
+type empty struct{}
+
+func ts(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+// errResult renders a tool error as {error, message}.
+func errResult(code, msg string) *mcp.CallToolResult {
+	b, _ := json.Marshal(map[string]string{"error": code, "message": msg})
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}
+}
+
+func (s *Server) fail(tool string, err error) *mcp.CallToolResult {
+	var le *lifecycle.Error
+	if errors.As(err, &le) {
+		return errResult(le.Code, le.Message)
+	}
+	s.Log.Error("tool failed", "tool", tool, "err", err)
+	return errResult(lifecycle.CodeInternal, "internal error")
+}
+
+func (s *Server) caller(ctx context.Context) (lifecycle.Caller, bool) {
+	id, ok := s.IdentityFrom(ctx)
+	if !ok || id.GrantID == "" || id.GrantExpiresAt.IsZero() {
+		return lifecycle.Caller{}, false
+	}
+	return lifecycle.Caller{SessionID: id.SessionID, Agent: id.Agent, GrantID: id.GrantID, GrantExpiresAt: id.GrantExpiresAt}, true
+}
+
+func (s *Server) issued(iss *lifecycle.Issued) IssuedOut {
+	return IssuedOut{
+		ID:          iss.ID,
+		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: "root"},
+		KeyDownload: fmt.Sprintf("nebartva-http download %s/transfers/%s --output ~/.ssh/%s && chmod 600 ~/.ssh/%s", strings.TrimRight(s.PublicURL, "/"), iss.Handle, iss.ID, iss.ID),
+		LeaseEndsAt: iss.LeaseEndsAt.UTC().Format(time.RFC3339),
+		Clamped:     iss.Clamped,
+	}
+}
+
+var noGrant = errResult(lifecycle.CodeInternal, "no verified session grant on this request")
+
+func (s *Server) server() *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "ontzi", Version: s.Version}, &mcp.ServerOptions{Instructions: "Ontzi leases disposable Kata microVM build containers with Docker, reached over SSH. " + bigJobs})
+	mcp.AddTool(srv, &mcp.Tool{Name: "create", Description: "Create a build container (a Kata microVM with Docker, /work on a 200 GiB disk) and get its SSH details and a one-time key download command (valid 10 minutes). Needs a session-scope ontzi.use grant (finite, at most 7 days). " + bigJobs},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in createIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			req, err := s.M.Normalize(in.MemoryGiB, in.CPUs, in.DurationMinutes)
+			if err != nil {
+				return s.fail("create", err), nil, nil
+			}
+			iss, err := s.M.Create(ctx, c, req)
+			if err != nil {
+				return s.fail("create", err), nil, nil
+			}
+			return nil, s.issued(iss), nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "extend", Description: "Set a running container's lease to now + duration_minutes (clamped to your grant's expiry)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in extendIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			d, err := s.M.NormalizeDuration(in.DurationMinutes)
+			if err != nil {
+				return s.fail("extend", err), nil, nil
+			}
+			lease, clamped, err := s.M.Extend(ctx, c, in.ID, d)
+			if err != nil {
+				return s.fail("extend", err), nil, nil
+			}
+			return nil, map[string]any{"lease_ends_at": lease.UTC().Format(time.RFC3339), "clamped": clamped}, nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "release", Description: "Stop a running container now. Its /work is backed up (up to 4 GiB, kept 48 h) and it can be resumed for 1 hour."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			row, err := s.M.Release(ctx, c, in.ID)
+			if err != nil {
+				return s.fail("release", err), nil, nil
+			}
+			return nil, map[string]any{"state": row.State, "grace_ends_at": ts(row.GraceEndsAt)}, nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "resume", Description: "Boot a stopped container again (within 1 hour of stopping) on its same disk, with a new key."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in extendIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			d, err := s.M.NormalizeDuration(in.DurationMinutes)
+			if err != nil {
+				return s.fail("resume", err), nil, nil
+			}
+			iss, err := s.M.Resume(ctx, c, in.ID, d)
+			if err != nil {
+				return s.fail("resume", err), nil, nil
+			}
+			return nil, s.issued(iss), nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "restore", Description: "Create a new container whose /work is unpacked from one of your backups."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in restoreIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			req, err := s.M.Normalize(in.MemoryGiB, in.CPUs, in.DurationMinutes)
+			if err != nil {
+				return s.fail("restore", err), nil, nil
+			}
+			iss, err := s.M.Restore(ctx, c, in.BackupID, req)
+			if err != nil {
+				return s.fail("restore", err), nil, nil
+			}
+			return nil, s.issued(iss), nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "takeover", Description: "Claim another session's stopped container (within its grace hour) for this session; then call resume. Needs a session-scope ontzi.takeover grant (never standing)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+			id, ok := s.IdentityFrom(ctx)
+			if !ok || id.Capability != auth.CapTakeover || id.GrantExpiresAt.IsZero() {
+				return errResult(lifecycle.CodeTakeoverGrantRequired, "takeover needs a session-scope ontzi.takeover grant"), nil, nil
+			}
+			c := lifecycle.Caller{SessionID: id.SessionID, Agent: id.Agent, GrantID: id.GrantID, GrantExpiresAt: id.GrantExpiresAt}
+			row, err := s.M.Takeover(ctx, c, in.ID)
+			if err != nil {
+				return s.fail("takeover", err), nil, nil
+			}
+			return nil, map[string]any{"id": row.ID, "state": row.State, "grace_ends_at": ts(row.GraceEndsAt), "backup_id": row.BackupID}, nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "list", Description: "List this session's containers and backups."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			out, err := s.list(ctx, c.SessionID)
+			if err != nil {
+				return s.fail("list", err), nil, nil
+			}
+			return nil, out, nil
+		})
+	return srv
+}
+
+func (s *Server) list(ctx context.Context, session string) (map[string]any, error) {
+	st := s.M.Store()
+	cs, err := st.SessionContainers(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	bs, err := st.SessionBackups(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	containers := make([]map[string]any, 0, len(cs))
+	for _, c := range cs {
+		containers = append(containers, map[string]any{
+			"id": c.ID, "state": c.State, "memory_gib": c.MemoryGiB, "cpus": c.CPUs,
+			"created_at": ts(&c.CreatedAt), "lease_ends_at": ts(&c.LeaseEndsAt), "grant_expires_at": ts(&c.GrantExpiresAt),
+			"stopped_at": ts(c.StoppedAt), "grace_ends_at": ts(c.GraceEndsAt), "stop_reason": c.StopReason,
+			"backup_id": c.BackupID, "peak_mem_bytes": c.PeakMemBytes,
+		})
+	}
+	backups := make([]map[string]any, 0, len(bs))
+	for _, b := range bs {
+		backups = append(backups, map[string]any{
+			"id": b.ID, "container_id": b.ContainerID, "state": b.State, "size_bytes": b.SizeBytes,
+			"created_at": ts(&b.CreatedAt), "expires_at": ts(b.ExpiresAt), "skip_reason": b.SkipReason,
+		})
+	}
+	return map[string]any{"containers": containers, "backups": backups}, nil
+}
+
+// TransferHandler serves GET /transfers/<handle> (behind the middleware).
+func (s *Server) TransferHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id, ok := s.IdentityFrom(r.Context())
+		handle := strings.TrimPrefix(r.URL.Path, "/transfers/")
+		if !ok || handle == "" || strings.Contains(handle, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := s.M.TakeTransfer(r.Context(), id.SessionID, id.Agent, handle)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		if _, err := w.Write(data); err != nil {
+			return // not delivered: keep it for a retry until expiry
+		}
+		if err := s.M.ConfirmTransfer(r.Context(), id.SessionID, id.Agent, handle); err != nil {
+			s.Log.Error("transfer confirm", "err", err)
+		}
+	})
+}
+
+var _ = store.StateRunning

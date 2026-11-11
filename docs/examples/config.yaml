@@ -1,0 +1,44 @@
+# Example ontzi configuration (the configuration file's shape). Every key is required.
+# Sizes are integer bytes; durations are unit strings (see internal/config).
+ontzi:
+  listen_mcp: 127.0.0.1:8460
+  listen_ssh: 0.0.0.0:422
+  # SSH proxy name agents dial on port 422.
+  ssh_host: ontzi-ssh.example.com
+  # ontzi's own origin: MCP, key downloads and Nebartva callbacks.
+  public_origin: https://ontzi.example.com
+  data_dir: /var/lib/ontzi
+  kata_config: /etc/ontzi/kata/configuration.toml
+  containerd_socket: /run/ontzi-containerd/containerd.sock
+  guest_image: ghcr.io/carlos-sarmiento/ontzi-guest:latest
+  cni_subnet: 10.88.0.0/16
+  cni_conf_dir: /etc/ontzi/cni
+  cni_bin_dir: /opt/ontzi/cni/bin
+  nameservers: [192.0.2.53]
+  ntfy_topic: https://ntfy.example.com/ontzi
+  limits:
+    session_containers: 8
+    memory_pool_bytes: 68719476736 # 64 GiB; sizes are whole GiB
+    vm_base_bytes: 536870912 # 512 MiB per VM; whole MiB
+    default_memory_bytes: 8589934592 # 8 GiB
+    max_memory_bytes: 34359738368 # 32 GiB
+    default_cpus: 4
+    max_cpus: 16
+    default_lease: 4h
+    min_lease: 15m
+    max_grant: 7d
+    disk_bytes: 214748364800 # 200 GiB
+    disk_pool_bytes: 644245094400 # 600 GiB
+    disk_free_floor_bytes: 107374182400 # 100 GiB
+    grace: 1h
+    backup_max_bytes: 4294967296 # 4 GiB
+    backup_pool_bytes: 214748364800 # 200 GiB
+    backup_retention: 48h
+    transfer_ttl: 10m
+    reconcile_interval: 60s
+    boot_timeout: 120s
+    stop_timeout: 30s
+  nebartva:
+    service_id: ontzi
+    # authority_url, timeout, service_token(_file), validation_token(_file):
+    # the nebartvaresource.Config block.

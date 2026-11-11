@@ -14,7 +14,8 @@ is `root` by key only.
    move its processes into `/sys/fs/cgroup/init` and enable every
    controller in `cgroup.subtree_control`, so containers with memory and
    CPU limits start.
-2. Raise `kernel.threads-max` to 4194304 (sized from 512 MiB boot memory).
+2. Raise `kernel.threads-max` to 4194304 and `nf_conntrack_max` to 262144
+   (hash size 65536); the guest sizes both from its 512 MiB boot memory.
 3. Mount `/dev/ontzi-data` (ext4) at `/data`; bind `/data/work` to
    `/work` and `/data/docker` to `/var/lib/docker`.
 4. Start `dockerd` and wait for it.

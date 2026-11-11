@@ -35,8 +35,14 @@ until {
     sleep 0.1
 done
 
-# 2. threads-max is sized from the 512 MiB boot memory; raise it.
+# 2. threads-max and the conntrack table are sized from the 512 MiB boot
+# memory; raise both. At the default 3584 connections a parallel test run
+# fills the table and Docker's DNS packets are dropped ("lookup postgres:
+# Temporary failure in name resolution"). The guest kernel has
+# nf_conntrack built in (no modules).
 echo 4194304 > /proc/sys/kernel/threads-max
+echo 262144 > /proc/sys/net/netfilter/nf_conntrack_max
+echo 65536 > /sys/module/nf_conntrack/parameters/hashsize
 
 # 3. Data disk: /dev/ontzi-data at /data (ext4, made by ontzi).
 mkdir -p /data

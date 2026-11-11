@@ -5,10 +5,10 @@
 FROM fedora:latest
 
 RUN dnf -y install --setopt=install_weak_deps=False \
-        openssh-server openssh-clients moby-engine iptables-nft tini \
+        openssh-server openssh-clients moby-engine docker-compose docker-buildx iptables-nft tini \
         golang rust cargo uv nodejs nodejs-corepack \
         git make gcc gcc-c++ tar zstd xz procps-ng iproute util-linux e2fsprogs \
-        ca-certificates rsync less which findutils diffutils \
+        ca-certificates rsync less which findutils diffutils hostname \
     && dnf clean all \
     && alternatives --set iptables /usr/sbin/iptables-nft \
     && COREPACK_HOME=/usr/local/share/corepack corepack enable pnpm \

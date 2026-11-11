@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/carlos-sarmiento/ontzi/internal/auth"
 	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
@@ -21,9 +25,11 @@ import (
 
 // Server holds what the tools need.
 type Server struct {
-	M         *lifecycle.Manager
-	SSHHost   string // public SSH host name
-	SSHPort   int
+	M       *lifecycle.Manager
+	SSHHost string // public SSH host name
+	SSHPort int
+	// HostKey is the SSH proxy's public host key.
+	HostKey   ssh.PublicKey
 	PublicURL string // https://ontzi.example.com
 	Version   string
 	Log       *slog.Logger
@@ -35,14 +41,17 @@ const bigJobs = "Use only for big jobs (full test suites, heavy builds); build o
 
 // Handler is the /mcp handler (wrap it with the Nebartva middleware).
 func (s *Server) Handler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.server() },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	return withSkillsList(mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.server() },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
 }
 
 type sshInfo struct {
 	Host string `json:"host"`
 	Port int    `json:"port"`
 	User string `json:"user"`
+	// KnownHosts is the proxy's host key as a known_hosts line, so a
+	// client with StrictHostKeyChecking=yes can pin it.
+	KnownHosts string `json:"known_hosts"`
 }
 
 // IssuedOut is create, resume and restore's output.
@@ -112,17 +121,51 @@ func (s *Server) caller(ctx context.Context) (lifecycle.Caller, bool) {
 func (s *Server) issued(iss *lifecycle.Issued) IssuedOut {
 	return IssuedOut{
 		ID:          iss.ID,
-		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: "root"},
-		KeyDownload: fmt.Sprintf("nebartva-http download %s/transfers/%s --output ~/.ssh/%s && chmod 600 ~/.ssh/%s", strings.TrimRight(s.PublicURL, "/"), iss.Handle, iss.ID, iss.ID),
+		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: "root", KnownHosts: s.knownHosts()},
+		KeyDownload: KeyDownloadCommand(s.PublicURL, iss.Handle, iss.ID),
 		LeaseEndsAt: iss.LeaseEndsAt.UTC().Format(time.RFC3339),
 		Clamped:     iss.Clamped,
 	}
 }
 
+// KeyDownloadCommand is the shell command an agent runs to fetch a key once:
+// a signed GET of /transfers/<handle> through nebartva-http's plain mode,
+// which needs a regular body file (empty for a GET) and writes the response
+// to stdout. The key lands at ~/.ssh/<id> with mode 600 (umask 077 before
+// the file exists); a failed download leaves no partial key behind.
+func KeyDownloadCommand(publicURL, handle, id string) string {
+	return fmt.Sprintf("(umask 077 && mkdir -p ~/.ssh && e=$(mktemp) && "+
+		"nebartva-http -service ontzi -method GET -url %s/transfers/%s -body-file \"$e\" > ~/.ssh/%s; "+
+		"r=$?; rm -f \"$e\"; [ $r -eq 0 ] || rm -f ~/.ssh/%s; exit $r)",
+		strings.TrimRight(publicURL, "/"), handle, id, id)
+}
+
+// AcceptStreamable lets an MCP client that sends no Accept header (or only
+// */*), such as nebartva-http, reach the streamable handler, which requires
+// both application/json and text/event-stream. It runs after Nebartva
+// verification and changes only this unsigned header.
+func AcceptStreamable(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := strings.TrimSpace(r.Header.Get("Accept")); a == "" || a == "*/*" {
+			r.Header.Set("Accept", "application/json, text/event-stream")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// knownHosts renders the proxy's host key for [host]:port.
+func (s *Server) knownHosts() string {
+	if s.HostKey == nil {
+		return ""
+	}
+	return knownhosts.Line([]string{knownhosts.Normalize(net.JoinHostPort(s.SSHHost, strconv.Itoa(s.SSHPort)))}, s.HostKey)
+}
+
 var noGrant = errResult(lifecycle.CodeInternal, "no verified session grant on this request")
 
 func (s *Server) server() *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "ontzi", Version: s.Version}, &mcp.ServerOptions{Instructions: "Ontzi leases disposable Kata microVM build containers with Docker, reached over SSH. " + bigJobs})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "ontzi", Version: s.Version}, &mcp.ServerOptions{Instructions: "Ontzi leases disposable Kata microVM build containers with Docker, reached over SSH. Read the ontzi skill (" + SkillURI + ") before first use. " + bigJobs, Capabilities: serverCapabilities()})
+	addSkill(srv)
 	mcp.AddTool(srv, &mcp.Tool{Name: "create", Description: "Create a build container (a Kata microVM with Docker, /work on a 200 GiB disk) and get its SSH details and a one-time key download command (valid 10 minutes). Needs a session-scope ontzi.use grant (finite, at most 7 days). " + bigJobs},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in createIn) (*mcp.CallToolResult, any, error) {
 			c, ok := s.caller(ctx)
@@ -270,17 +313,18 @@ func (s *Server) TransferHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		data, err := s.M.TakeTransfer(r.Context(), id.SessionID, id.Agent, handle)
+		claim, err := s.M.TakeTransfer(r.Context(), id.SessionID, id.Agent, handle)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Cache-Control", "no-store")
-		if _, err := w.Write(data); err != nil {
-			return // not delivered: keep it for a retry until expiry
+		if _, err := w.Write(claim.Data); err != nil {
+			claim.Release() // not delivered: keep it for a retry until expiry
+			return
 		}
-		if err := s.M.ConfirmTransfer(r.Context(), id.SessionID, id.Agent, handle); err != nil {
+		if err := claim.Confirm(r.Context()); err != nil {
 			s.Log.Error("transfer confirm", "err", err)
 		}
 	})

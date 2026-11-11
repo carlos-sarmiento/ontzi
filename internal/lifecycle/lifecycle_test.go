@@ -155,11 +155,11 @@ func TestCreateReleaseGraceDestroy(t *testing.T) {
 	if _, err := e.m.TakeTransfer(ctx, "s2", "x", iss.Handle); code(err) != CodeNotFound {
 		t.Fatalf("other session download: %v", err)
 	}
-	key, err := e.m.TakeTransfer(ctx, "s1", "agent-a", iss.Handle)
-	if err != nil || !strings.Contains(string(key), "OPENSSH PRIVATE KEY") {
+	claim, err := e.m.TakeTransfer(ctx, "s1", "agent-a", iss.Handle)
+	if err != nil || !strings.Contains(string(claim.Data), "OPENSSH PRIVATE KEY") {
 		t.Fatalf("download: %v", err)
 	}
-	if err := e.m.ConfirmTransfer(ctx, "s1", "agent-a", iss.Handle); err != nil {
+	if err := claim.Confirm(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.m.TakeTransfer(ctx, "s1", "agent-a", iss.Handle); code(err) != CodeNotFound {

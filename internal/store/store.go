@@ -655,3 +655,80 @@ func (t *Tx) LiveContainerIDs() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// EventFilter narrows an audit query; empty fields match everything.
+type EventFilter struct {
+	ContainerID string
+	SessionID   string
+	Since       time.Time
+	Limit       int // newest Limit events; 0 means 1000
+}
+
+// QueryEvents returns events matching f, oldest first.
+func (s *Store) QueryEvents(ctx context.Context, f EventFilter) ([]Event, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT at, session_id, agent, container_id, kind, detail FROM (
+		SELECT rowid, at, session_id, agent, container_id, kind, detail FROM events
+		WHERE (?1 = '' OR container_id = ?1) AND (?2 = '' OR session_id = ?2) AND at >= ?3
+		ORDER BY rowid DESC LIMIT ?4) ORDER BY rowid`, f.ContainerID, f.SessionID, unix(f.Since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var at int64
+		var detail string
+		if err := rows.Scan(&at, &e.SessionID, &e.Agent, &e.ContainerID, &e.Kind, &detail); err != nil {
+			return nil, err
+		}
+		e.At = fromUnix(at)
+		_ = json.Unmarshal([]byte(detail), &e.Detail)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Summary is the operator status: containers by state, live sessions,
+// allocated memory and backup use.
+type Summary struct {
+	ByState          map[string]int
+	Sessions         int
+	AllocatedMiB     int64
+	BackupsAvailable int
+	BackupBytes      int64
+}
+
+// Summarize computes the operator status.
+func (s *Store) Summarize(ctx context.Context, baseMiB int) (Summary, error) {
+	sum := Summary{ByState: map[string]int{}}
+	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM containers WHERE state != 'destroyed' GROUP BY state`)
+	if err != nil {
+		return sum, err
+	}
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			rows.Close()
+			return sum, err
+		}
+		sum.ByState[st] = n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return sum, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT session_id) FROM containers WHERE state IN ('provisioning','running','stopping')`).Scan(&sum.Sessions); err != nil {
+		return sum, err
+	}
+	if sum.AllocatedMiB, err = s.AllocatedMiB(ctx, baseMiB); err != nil {
+		return sum, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size_bytes),0) FROM backups WHERE state='available'`).Scan(&sum.BackupsAvailable, &sum.BackupBytes)
+	return sum, err
+}

@@ -14,17 +14,18 @@ import (
 // fakeRuntime simulates the host: disks are directories standing in for the
 // mounted filesystem, loop devices are names.
 type fakeRuntime struct {
-	mu       sync.Mutex
-	loops    map[string]string // dev -> backing file
-	mounts   map[string]string // dir -> dev
-	vms      map[string]bool   // vm id -> running
-	netns    map[string]bool
-	started  []runtime.VMSpec
-	nextLoop int
-	nextIP   int
-	free     int64
-	failBoot bool
-	onStart  func(spec runtime.VMSpec) // runs inside StartVM
+	mu         sync.Mutex
+	loops      map[string]string // dev -> backing file
+	mounts     map[string]string // dir -> dev
+	vms        map[string]bool   // vm id -> running
+	netns      map[string]bool
+	started    []runtime.VMSpec
+	nextLoop   int
+	nextIP     int
+	free       int64
+	failBoot   bool
+	failDetach error
+	onStart    func(spec runtime.VMSpec) // runs inside StartVM
 }
 
 func newFake() *fakeRuntime {
@@ -53,6 +54,9 @@ func (f *fakeRuntime) AttachLoop(_ context.Context, path string) (string, error)
 func (f *fakeRuntime) DetachLoop(_ context.Context, path string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failDetach != nil {
+		return f.failDetach
+	}
 	for d, b := range f.loops {
 		if b == path {
 			delete(f.loops, d)

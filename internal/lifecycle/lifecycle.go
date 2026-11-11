@@ -73,14 +73,17 @@ type SessionCloser interface {
 
 // Manager runs the lifecycle.
 type Manager struct {
-	cfg     *config.Config
-	st      *store.Store
-	rt      runtime.Runtime
-	notify  Notifier
-	closer  SessionCloser
-	log     *slog.Logger
-	locks   sync.Map // container id -> *sync.Mutex
-	dataDir string
+	cfg            *config.Config
+	st             *store.Store
+	rt             runtime.Runtime
+	notify         Notifier
+	closer         SessionCloser
+	log            *slog.Logger
+	locks          sync.Map // container id -> *sync.Mutex
+	transferMu     sync.Mutex
+	transferClaims map[string]chan struct{} // handle -> closed when its claim ends
+	destroyAlerted sync.Map                 // container id -> struct{}: destroy failure alerted
+	dataDir        string
 	// stopWG tracks background stops (revocation hook, reconciler).
 	stopWG       sync.WaitGroup
 	leftoverDirs []string
@@ -615,6 +618,15 @@ func (m *Manager) Destroy(ctx context.Context, id string) {
 	m.destroyLocked(ctx, id)
 }
 
+// destroyFailed alerts once per container (per process) when a destroy step
+// that blocks completion fails; the reconciler keeps retrying.
+func (m *Manager) destroyFailed(ctx context.Context, id, step string, err error) {
+	if _, seen := m.destroyAlerted.LoadOrStore(id, struct{}{}); seen {
+		return
+	}
+	m.notify.Alert(ctx, "ontzi destroy failed", fmt.Sprintf("Destroying %s failed at %s: %v. The reconciler retries every pass.", id, step, err))
+}
+
 func (m *Manager) destroyLocked(ctx context.Context, id string) {
 	c, err := m.st.Container(ctx, id)
 	if err != nil {
@@ -632,10 +644,12 @@ func (m *Manager) destroyLocked(ctx context.Context, id string) {
 	}
 	if err := m.rt.DetachLoop(ctx, m.diskPath(id)); err != nil {
 		m.log.Error("destroy: detach loop; reconciler will retry", "container", id, "err", err)
+		m.destroyFailed(ctx, id, "detach loop", err)
 		return
 	}
 	if err := os.RemoveAll(m.containerDir(id)); err != nil {
 		m.log.Error("destroy: remove dir; reconciler will retry", "container", id, "err", err)
+		m.destroyFailed(ctx, id, "remove directory", err)
 		return
 	}
 	err = m.st.Tx(ctx, func(t *store.Tx) error {
@@ -670,7 +684,10 @@ func (m *Manager) destroyLocked(ctx context.Context, id string) {
 	})
 	if err != nil {
 		m.log.Error("destroy: mark destroyed", "container", id, "err", err)
+		m.destroyFailed(ctx, id, "mark destroyed", err)
+		return
 	}
+	m.destroyAlerted.Delete(id)
 }
 
 // Takeover moves a stopped container to the caller's session.
@@ -804,9 +821,104 @@ func (m *Manager) Restore(ctx context.Context, caller Caller, backupID string, r
 }
 
 // TakeTransfer authorizes and consumes a key download: the handle must
-// exist, belong to session and be unexpired. It returns the key bytes and
-// deletes the file and row.
-func (m *Manager) TakeTransfer(ctx context.Context, session, agent, handle string) ([]byte, error) {
+// exist, belong to session and be unexpired. It returns a claim holding
+// the key bytes; Confirm deletes the file and row once they were delivered.
+//
+// It claims the handle: until the claim is confirmed or released, another
+// download of the same handle waits for it, then finds the key gone (or
+// takes it, if the first was not delivered). The caller must end the claim
+// with Confirm or Release; both are idempotent.
+func (m *Manager) TakeTransfer(ctx context.Context, session, agent, handle string) (*TransferClaim, error) {
+	done, err := m.claimTransfer(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
+	c := &TransferClaim{m: m, handle: handle, session: session, agent: agent, done: done}
+	tr, err := m.takeTransfer(ctx, session, handle)
+	if err != nil {
+		c.Release()
+		return nil, err
+	}
+	c.Data, c.path, c.containerID = tr.data, tr.path, tr.containerID
+	return c, nil
+}
+
+// claimTransfer waits until no claim holds handle, then holds it.
+func (m *Manager) claimTransfer(ctx context.Context, handle string) (chan struct{}, error) {
+	for {
+		m.transferMu.Lock()
+		if m.transferClaims == nil {
+			m.transferClaims = map[string]chan struct{}{}
+		}
+		held, busy := m.transferClaims[handle]
+		if !busy {
+			done := make(chan struct{})
+			m.transferClaims[handle] = done
+			m.transferMu.Unlock()
+			return done, nil
+		}
+		m.transferMu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, errf(CodeNotFound, "no such key download")
+		}
+	}
+}
+
+// TransferClaim is one exclusive download of a key.
+type TransferClaim struct {
+	Data []byte
+
+	m               *Manager
+	handle, session string
+	agent, path     string
+	containerID     string
+	done            chan struct{}
+	once            sync.Once
+}
+
+// Release ends a claim whose key was not delivered; the handle stays valid
+// until it expires.
+func (c *TransferClaim) Release() {
+	c.once.Do(c.unclaim)
+}
+
+// Confirm deletes the delivered key and ends the claim. It runs without the
+// request's cancellation (the key was already written to the client), and
+// removes the key file before the claim ends even if the database update
+// fails, so a waiting download can't hand the key out again.
+func (c *TransferClaim) Confirm(ctx context.Context) error {
+	var err error
+	c.once.Do(func() {
+		defer c.unclaim()
+		ctx := context.WithoutCancel(ctx)
+		os.Remove(c.path)
+		err = c.m.st.Tx(ctx, func(t *store.Tx) error {
+			if err := t.DeleteTransfer(c.handle); err != nil {
+				return err
+			}
+			return t.LogEvent(store.Event{SessionID: c.session, Agent: c.agent, ContainerID: c.containerID, Kind: "key_downloaded"})
+		})
+	})
+	return err
+}
+
+func (c *TransferClaim) unclaim() {
+	c.m.transferMu.Lock()
+	if c.m.transferClaims[c.handle] == c.done {
+		delete(c.m.transferClaims, c.handle)
+	}
+	c.m.transferMu.Unlock()
+	close(c.done)
+}
+
+type takenTransfer struct {
+	data              []byte
+	path, containerID string
+}
+
+func (m *Manager) takeTransfer(ctx context.Context, session, handle string) (*takenTransfer, error) {
 	tr, err := m.st.Transfer(ctx, handle)
 	if err != nil || tr.SessionID != session || !m.now().Before(tr.ExpiresAt) {
 		return nil, errf(CodeNotFound, "no such key download")
@@ -815,22 +927,7 @@ func (m *Manager) TakeTransfer(ctx context.Context, session, agent, handle strin
 	if err != nil {
 		return nil, errf(CodeNotFound, "no such key download")
 	}
-	return data, nil
-}
-
-// ConfirmTransfer deletes a downloaded key after the response was written.
-func (m *Manager) ConfirmTransfer(ctx context.Context, session, agent, handle string) error {
-	tr, err := m.st.Transfer(ctx, handle)
-	if err != nil {
-		return err
-	}
-	os.Remove(tr.Path)
-	return m.st.Tx(ctx, func(t *store.Tx) error {
-		if err := t.DeleteTransfer(handle); err != nil {
-			return err
-		}
-		return t.LogEvent(store.Event{SessionID: session, Agent: agent, ContainerID: tr.ContainerID, Kind: "key_downloaded"})
-	})
+	return &takenTransfer{data: data, path: tr.Path, containerID: tr.ContainerID}, nil
 }
 
 // RevokeGrant is the revocation hook body.

@@ -130,12 +130,15 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	}()
 
 	done = step("key download (one time)")
-	keyPEM, err := m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss.Handle)
+	var keyPEM []byte
+	claim, err := m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss.Handle)
 	if err == nil {
-		err = m.ConfirmTransfer(ctx, caller.SessionID, caller.Agent, iss.Handle)
+		keyPEM = claim.Data
+		err = claim.Confirm(ctx)
 	}
 	if err == nil {
-		if _, again := m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss.Handle); again == nil {
+		if again, e := m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss.Handle); e == nil {
+			again.Release()
 			err = fmt.Errorf("handle usable twice")
 		}
 	}
@@ -234,7 +237,12 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	iss2, err := m.Resume(ctx, caller, id, time.Hour)
 	if err == nil {
 		var k []byte
-		k, err = m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss2.Handle)
+		var c2 *lifecycle.TransferClaim
+		c2, err = m.TakeTransfer(ctx, caller.SessionID, caller.Agent, iss2.Handle)
+		if err == nil {
+			k = c2.Data
+			err = c2.Confirm(ctx)
+		}
 		if err == nil {
 			s2, _ := ssh.ParsePrivateKey(k)
 			c2, e := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(s2)},

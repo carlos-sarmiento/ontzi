@@ -40,5 +40,6 @@ ontzi:
     stop_timeout: 30s
   nebartva:
     service_id: ontzi
-    # authority_url, timeout, service_token(_file), validation_token(_file):
-    # the nebartvaresource.Config block.
+    # The rest is the nebartvaresource.Config block: authority_url,
+    # service_token or service_token_file, and validation_token or
+    # validation_token_file (the tokens come from the SOPS overlay).

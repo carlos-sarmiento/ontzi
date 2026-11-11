@@ -13,3 +13,8 @@ Use it for big jobs only. Agents build on their own machine by default.
 - [Name research](docs/naming.md)
 
 Status: specification reviewed; implementation not started.
+
+## Operating
+
+Deployment, releases, rollback and the `status`/`events` commands are in
+[docs/operations.md](docs/operations.md).

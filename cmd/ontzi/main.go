@@ -33,6 +33,13 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "status" || os.Args[1] == "events") {
+		if err := operatorCommand(context.Background(), os.Args[1], os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "ontzi:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	configPath := flag.String("config", "", "path of the configuration file")
 	flag.Parse()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -95,10 +102,10 @@ func run(configPath string, log *slog.Logger) error {
 	}
 	_, sshPortStr, _ := net.SplitHostPort(cfg.ListenSSH)
 	sshPort, _ := strconv.Atoi(sshPortStr)
-	api := &mcpapi.Server{M: m, SSHHost: cfg.SSHHost, SSHPort: sshPort, PublicURL: cfg.PublicOrigin, Version: version, Log: log, IdentityFrom: auth.From}
+	api := &mcpapi.Server{M: m, SSHHost: cfg.SSHHost, SSHPort: sshPort, HostKey: hostKey.PublicKey(), PublicURL: cfg.PublicOrigin, Version: version, Log: log, IdentityFrom: auth.From}
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", nr.Middleware(authorizer, nr.MiddlewareOptions{Resolve: auth.Route, RejectOtherCredentials: true, Render: nr.JSONRPCRenderer})(api.Handler()))
+	mux.Handle("/mcp", nr.Middleware(authorizer, nr.MiddlewareOptions{Resolve: auth.Route, RejectOtherCredentials: true, Render: nr.JSONRPCRenderer})(mcpapi.AcceptStreamable(api.Handler())))
 	mux.Handle("/transfers/", nr.Middleware(authorizer, nr.MiddlewareOptions{Resolve: auth.TransferRoute, RejectOtherCredentials: true})(api.TransferHandler()))
 	nr.RegisterCallbacks(mux, cfg.Nebartva, policy, auth.RevocationHook(m.RevokeGrant))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -42,5 +44,26 @@ func TestSpecMountsHopKeyForGuestUser(t *testing.T) {
 	}
 	if GuestUser == "root" {
 		t.Fatal("guest login is root")
+	}
+}
+
+// containerd's default spec sets no_new_privs; GuestUser's sudo needs it off.
+func TestSpecAllowsSudo(t *testing.T) {
+	spec := VMSpec{VMID: "ctr_x-1", LoopDevice: "/dev/null", NetNSPath: "/run/netns/x", MemoryGiB: 1, CPUs: 1}
+	ctx := namespaces.WithNamespace(context.Background(), "ontzi")
+	s, err := oci.GenerateSpec(ctx, nil, &containers.Container{ID: spec.VMID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Process.NoNewPrivileges {
+		t.Fatal("containerd default no longer sets no_new_privs; revisit withNewPrivileges")
+	}
+	for _, o := range SpecOpts(spec, nil)[1:] {
+		if err := o(ctx, nil, &containers.Container{}, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.Process.NoNewPrivileges {
+		t.Fatal("no_new_privs is set; sudo cannot gain root in the guest")
 	}
 }

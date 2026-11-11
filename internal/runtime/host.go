@@ -19,6 +19,7 @@ import (
 
 	runtimeoptions "github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -316,7 +317,19 @@ func SpecOpts(spec VMSpec, image containerd.Image) []oci.SpecOpts {
 		}),
 		oci.WithRlimit(&specs.POSIXRlimit{Type: "RLIMIT_NOFILE", Hard: 1048576, Soft: 1048576}),
 		oci.WithRlimit(&specs.POSIXRlimit{Type: "RLIMIT_NPROC", Hard: ^uint64(0), Soft: ^uint64(0)}),
+		// containerd's default spec sets no_new_privs, which every guest
+		// process inherits, so GuestUser's sudo could never gain root (D-03).
+		// The VM boundary, not this flag, is what isolates the host.
+		withNewPrivileges,
 	}
+}
+
+func withNewPrivileges(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+	if s.Process == nil {
+		s.Process = &specs.Process{}
+	}
+	s.Process.NoNewPrivileges = false
+	return nil
 }
 
 // StartVM creates the containerd container and starts the task.

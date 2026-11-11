@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -187,8 +189,13 @@ CREATE TABLE IF NOT EXISTS revoked_grants (
 );
 `
 
-// Open opens (and creates) the database at path in WAL mode.
+// Open opens (and creates) the database at path in WAL mode. It creates
+// path's directory (mode 0700) first: on a fresh host nothing else has made
+// data_dir/state yet, and SQLite does not create directories.
 func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("store: create %s: %w", filepath.Dir(path), err)
+	}
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate")
 	if err != nil {
 		return nil, err

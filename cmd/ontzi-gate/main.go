@@ -158,14 +158,17 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 			return "", err
 		}
 		defer s.Close()
-		var out bytes.Buffer
-		s.Stdout, s.Stderr = &out, &out
+		// Separate buffers: the session copies stdout and stderr in two
+		// goroutines, and two concurrent bytes.Buffer.ReadFrom calls on one
+		// buffer can truncate it (an empty stderr erased the output).
+		var stdout, stderr bytes.Buffer
+		s.Stdout, s.Stderr = &stdout, &stderr
 		err = s.Run(cmd)
-		return strings.TrimSpace(out.String()), err
+		return strings.TrimSpace(stdout.String() + stderr.String()), err
 	}
 	checks := []struct{ name, cmd, want string }{
 		{"guest kernel differs from host", "uname -r", ""},
-		{"data disk is virtio-blk at /data", "readlink -f /sys/class/block/$(basename $(readlink -f /dev/ontzi-data))/device/driver; findmnt -no SOURCE,FSTYPE /data", "virtio_blk"},
+		{"data disk is virtio-blk at /data", "readlink -f /sys/dev/block/$(printf '%d:%d' 0x$(stat -c %t /dev/ontzi-data) 0x$(stat -c %T /dev/ontzi-data))/device/driver; findmnt -no SOURCE,FSTYPE /data", "virtio_blk"},
 		{"/work and docker on the disk", "findmnt -no FSTYPE /work; findmnt -no FSTYPE /var/lib/docker", "ext4"},
 		{"limits", "ulimit -n; cat /proc/sys/kernel/threads-max", "1048576"},
 		{"docker overlay", "docker info --format '{{.Driver}}'", "overlay"},
@@ -180,8 +183,12 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 		if err == nil && c.want != "" && !strings.Contains(out, c.want) {
 			err = fmt.Errorf("output %q lacks %q", out, c.want)
 		}
-		if err == nil && c.name == "guest kernel differs from host" && out == strings.TrimSpace(string(host)) {
-			err = fmt.Errorf("guest kernel %s equals host", out)
+		if err == nil && c.name == "guest kernel differs from host" {
+			if out == "" {
+				err = fmt.Errorf("no guest kernel version")
+			} else if out == strings.TrimSpace(string(host)) {
+				err = fmt.Errorf("guest kernel %s equals host", out)
+			}
 		}
 		fmt.Printf("   %s\n", strings.ReplaceAll(out, "\n", " | "))
 		if err = d(err); err != nil {

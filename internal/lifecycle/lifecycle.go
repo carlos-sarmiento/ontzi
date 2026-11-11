@@ -444,13 +444,26 @@ func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Cont
 	return &Issued{ID: id, Handle: handle, LeaseEndsAt: lease, Clamped: clamped}, nil
 }
 
+// writeFile atomically writes a file the guest reads through a read-only bind
+// mount. Every caller writes public data (the hop public key, the guest host
+// public key, resolv.conf), and the guest reads these as the unprivileged
+// login user: sshd opens AuthorizedKeysFile after dropping to that user, and
+// the resolver runs in the user's own processes. The mode is set explicitly
+// so the process umask cannot narrow it. Private keys never go through here;
+// they use keys.ReplacePrivate (0600).
 func writeFile(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, guestReadableMode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, guestReadableMode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
 }
+
+// guestReadableMode lets the guest's non-root login user read a mounted file.
+const guestReadableMode = 0o644
 
 // Extend sets lease_ends_at = now + duration, clamped to the grant.
 func (m *Manager) Extend(ctx context.Context, caller Caller, id string, d time.Duration) (time.Time, bool, error) {

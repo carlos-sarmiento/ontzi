@@ -151,6 +151,17 @@ func TestCreateReleaseGraceDestroy(t *testing.T) {
 	if b, _ := os.ReadFile(spec.ResolvConf); string(b) != "nameserver 192.0.2.53\n" {
 		t.Fatalf("resolv.conf %q", b)
 	}
+	// The guest's sshd and resolver read the mounted files as the
+	// unprivileged login user, so they must be world-readable. The hop
+	// private key stays owner-only.
+	for _, p := range []string{spec.AuthorizedKeys, spec.ResolvConf, e.m.GuestHostKeyPub(iss.ID)} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s: mode %v err %v, want 0644", p, fi.Mode().Perm(), err)
+		}
+	}
+	if fi, err := os.Stat(e.m.HopKeyPath(iss.ID)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("hop key mode %v err %v, want 0600", fi.Mode().Perm(), err)
+	}
 	// Key download: wrong session refused, right session gets it once.
 	if _, err := e.m.TakeTransfer(ctx, "s2", "x", iss.Handle); code(err) != CodeNotFound {
 		t.Fatalf("other session download: %v", err)

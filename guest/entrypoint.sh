@@ -9,6 +9,31 @@ log() { echo "ontzi-guest: $*" >&2; }
 if ! mountpoint -q /sys/fs/cgroup; then
     mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup
 fi
+# Move this init and anything else in the top cgroup into /init and
+# delegate every controller, as docker:dind does. Without it the top cgroup
+# keeps processes and only cpuset, cpu and pids, so a container with a
+# memory or CPU limit fails ("cannot enter cgroupv2 /sys/fs/cgroup/docker
+# with domain controllers") and can leave the top cgroup threaded.
+# The loop covers processes that appear between the move and the write
+# (EBUSY); a write the kernel always rejects fails the boot after 50 tries
+# with the cgroup state, instead of hanging until ontzi's boot timeout.
+mkdir -p /sys/fs/cgroup/init
+tries=0
+until {
+    xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
+    sed -e 's/ / +/g' -e 's/^/+/' </sys/fs/cgroup/cgroup.controllers \
+        >/sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+}; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 50 ]; then
+        log "cannot delegate cgroup controllers: type $(cat /sys/fs/cgroup/cgroup.type)," \
+            "controllers '$(cat /sys/fs/cgroup/cgroup.controllers)'," \
+            "subtree_control '$(cat /sys/fs/cgroup/cgroup.subtree_control)'," \
+            "procs $(tr '\n' ' ' </sys/fs/cgroup/cgroup.procs)"
+        exit 1
+    fi
+    sleep 0.1
+done
 
 # 2. threads-max is sized from the 512 MiB boot memory; raise it.
 echo 4194304 > /proc/sys/kernel/threads-max

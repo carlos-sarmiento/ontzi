@@ -20,6 +20,7 @@ import (
 
 	"github.com/carlos-sarmiento/ontzi/internal/auth"
 	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
+	"github.com/carlos-sarmiento/ontzi/internal/runtime"
 	"github.com/carlos-sarmiento/ontzi/internal/store"
 )
 
@@ -121,7 +122,7 @@ func (s *Server) caller(ctx context.Context) (lifecycle.Caller, bool) {
 func (s *Server) issued(iss *lifecycle.Issued) IssuedOut {
 	return IssuedOut{
 		ID:          iss.ID,
-		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: "root", KnownHosts: s.knownHosts()},
+		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: runtime.GuestUser, KnownHosts: s.knownHosts()},
 		KeyDownload: KeyDownloadCommand(s.PublicURL, iss.Handle, iss.ID),
 		LeaseEndsAt: iss.LeaseEndsAt.UTC().Format(time.RFC3339),
 		Clamped:     iss.Clamped,

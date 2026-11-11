@@ -36,6 +36,16 @@ const KataRuntime = "io.containerd.kata.v2"
 // GuestDataDevice is the guest path of the container's disk.
 const GuestDataDevice = "/dev/ontzi-data"
 
+// GuestUser is the guest account the SSH proxy logs in as: a regular user
+// with passwordless sudo and the docker group (guest image), so work in a
+// VM runs as it would on a developer's machine, not as root.
+const GuestUser = "build"
+
+// GuestAuthorizedKeys is where the hop key's authorized_keys is mounted:
+// outside any home directory, so the guest's sshd reads it for GuestUser
+// (sshd_config AuthorizedKeysFile).
+const GuestAuthorizedKeys = "/etc/ontzi/authorized_keys"
+
 // HostPaths are the host locations RemoveLeftovers cleans (Gotchas Ledger).
 type HostPaths struct {
 	KataVM        string // /run/vc/vm
@@ -300,7 +310,7 @@ func SpecOpts(spec VMSpec, image containerd.Image) []oci.SpecOpts {
 		oci.WithCPUCFS(int64(spec.CPUs)*100000, 100000),
 		oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: spec.NetNSPath}),
 		oci.WithMounts([]specs.Mount{
-			{Destination: "/root/.ssh/authorized_keys", Type: "bind", Source: spec.AuthorizedKeys, Options: []string{"rbind", "ro"}},
+			{Destination: GuestAuthorizedKeys, Type: "bind", Source: spec.AuthorizedKeys, Options: []string{"rbind", "ro"}},
 			{Destination: "/etc/ssh/ssh_host_ed25519_key", Type: "bind", Source: spec.HostKey, Options: []string{"rbind", "ro"}},
 			{Destination: "/etc/resolv.conf", Type: "bind", Source: spec.ResolvConf, Options: []string{"rbind", "ro"}},
 		}),

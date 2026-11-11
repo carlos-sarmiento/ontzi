@@ -2,6 +2,7 @@ package sshproxy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/carlos-sarmiento/ontzi/internal/keys"
+	"github.com/carlos-sarmiento/ontzi/internal/runtime"
 	"github.com/carlos-sarmiento/ontzi/internal/store"
 )
 
@@ -36,7 +38,11 @@ func (p paths) GuestHostKeyPub(string) string { return filepath.Join(p.dir, "gue
 // guest runs a minimal sshd that accepts only the hop key and answers
 // "exec" requests by echoing the command and exiting 7.
 func guest(t *testing.T, hop ssh.PublicKey, host ssh.Signer) net.Listener {
-	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(c ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+		// The guest login is the regular user, never root (D-03).
+		if c.User() != runtime.GuestUser {
+			return nil, fmt.Errorf("upstream user %q, want %q", c.User(), runtime.GuestUser)
+		}
 		if string(k.Marshal()) == string(hop.Marshal()) {
 			return nil, nil
 		}

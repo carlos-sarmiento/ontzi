@@ -1,11 +1,13 @@
 # Ontzi guest image: the root filesystem of every Ontzi build VM (Kata
-# microVM). It runs as root by design (implementation plan: guest login is
-# root; the VM is the isolation boundary), so the arbitrary-uid image rule
-# does not apply. Floating tags only.
+# microVM). Its init runs as root (it mounts disks and starts dockerd); the
+# login is `build` (uid 2000), a regular user with passwordless sudo and
+# the docker group, so work runs as it would on a developer's machine. The
+# VM is the isolation boundary, so the arbitrary-uid image rule does not
+# apply. Floating tags only.
 FROM fedora:latest
 
 RUN dnf -y install --setopt=install_weak_deps=False \
-        openssh-server openssh-clients moby-engine docker-compose docker-buildx iptables-nft tini \
+        openssh-server openssh-clients moby-engine docker-compose docker-buildx iptables-nft tini jq sudo \
         golang rust cargo uv nodejs nodejs-corepack \
         git make gcc gcc-c++ tar zstd xz procps-ng iproute util-linux e2fsprogs \
         ca-certificates rsync less which findutils diffutils hostname \
@@ -18,10 +20,20 @@ RUN dnf -y install --setopt=install_weak_deps=False \
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/sbin/ontzi-guest-init
-RUN chmod 0644 /etc/ssh/sshd_config && chmod 0755 /usr/local/sbin/ontzi-guest-init \
-    && rm -rf /etc/ssh/sshd_config.d && mkdir -p /root/.ssh /work /data /var/lib/docker \
+# Docker: runc without block-I/O weights as the default runtime, and pulls
+# through registry-mirror.example.com as on the host (README).
+COPY daemon.json /etc/docker/daemon.json
+COPY runc-noweight /usr/local/libexec/ontzi/runc-noweight
+RUN chmod 0644 /etc/ssh/sshd_config /etc/docker/daemon.json \
+    && chmod 0755 /usr/local/sbin/ontzi-guest-init /usr/local/libexec/ontzi/runc-noweight \
+    && rm -rf /etc/ssh/sshd_config.d && mkdir -p /root/.ssh /etc/ontzi /work /data /var/lib/docker \
     && chmod 0700 /root/.ssh \
-    && usermod -p "*" root
+    && usermod -p "*" root \
+    && groupadd -f docker \
+    && useradd --uid 2000 --user-group --create-home --shell /bin/bash --groups docker build \
+    && usermod -p "*" build \
+    && printf 'build ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/build \
+    && chmod 0440 /etc/sudoers.d/build && visudo -cf /etc/sudoers.d/build
 
 # Login sessions get the same environment through sshd SetEnv (sshd_config).
 WORKDIR /work

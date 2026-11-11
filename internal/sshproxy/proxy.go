@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/carlos-sarmiento/ontzi/internal/keys"
+	"github.com/carlos-sarmiento/ontzi/internal/runtime"
 	"github.com/carlos-sarmiento/ontzi/internal/store"
 )
 
@@ -168,12 +169,12 @@ func (p *Proxy) dialGuest(id, ip string) (*ssh.Client, error) {
 	return ssh.Dial("tcp", net.JoinHostPort(ip, p.GuestPort), GuestClientConfig(signer, hostPub))
 }
 
-// GuestClientConfig is the upstream client config: root, hop key, exactly
-// the guest's ed25519 host key.
+// GuestClientConfig is the upstream client config: runtime.GuestUser, the
+// hop key, exactly the guest's ed25519 host key.
 func GuestClientConfig(hop ssh.Signer, hostKey ssh.PublicKey) *ssh.ClientConfig {
 	want := hostKey.Marshal()
 	return &ssh.ClientConfig{
-		User:              "root",
+		User:              runtime.GuestUser,
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(hop)},
 		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {

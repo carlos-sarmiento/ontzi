@@ -12,6 +12,7 @@ import (
 
 	"github.com/carlos-sarmiento/ontzi/internal/keys"
 	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
+	"github.com/carlos-sarmiento/ontzi/internal/runtime"
 )
 
 // The create output's known_hosts line pins the proxy's key for exactly
@@ -27,6 +28,9 @@ func TestIssuedKnownHostsPinsProxyKey(t *testing.T) {
 	}
 	s := &Server{SSHHost: "ontzi.example.com", SSHPort: 422, PublicURL: "https://ontzi.example.com", HostKey: proxy.Signer.PublicKey()}
 	out := s.issued(&lifecycle.Issued{ID: "ctr_x", Handle: "h", LeaseEndsAt: time.Now()})
+	if out.SSH.User != runtime.GuestUser || out.SSH.User == "root" {
+		t.Fatalf("ssh.user %q, want %q", out.SSH.User, runtime.GuestUser)
+	}
 	if !strings.HasPrefix(out.SSH.KnownHosts, "[ontzi.example.com]:422 ssh-ed25519 ") {
 		t.Fatalf("known_hosts %q", out.SSH.KnownHosts)
 	}

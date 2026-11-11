@@ -8,7 +8,10 @@ description: Lease a disposable build VM (Kata microVM with Docker and a 200 GiB
 Ontzi lends you a disposable Linux VM on the build host: Fedora with Docker, Go,
 Rust and cargo, uv, Node with pnpm, git, make and gcc, 8 GiB and 4 vCPUs by
 default (up to 32 GiB and 16 vCPUs), and `/work` on a 200 GiB disk. You
-reach it over SSH as `root`. Docker data lives on the same disk.
+reach it over SSH as `build`, a regular user with passwordless `sudo` and
+the `docker` group: run things as you would on your own machine, and use
+`sudo` only where they would need it there. Docker data lives on the same
+disk; pulls go through the `registry-mirror.example.com` mirror.
 
 ## When to use it
 
@@ -38,7 +41,7 @@ When the grant ends or is revoked, the container stops at once.
 ## Create and connect
 
 1. Call `create` (optional `memory_gib`, `cpus`, `duration_minutes`).
-   It returns `id`, `ssh` (`host`, `port` 422, `user` `root`,
+   It returns `id`, `ssh` (`host`, `port` 422, `user` `build`,
    `known_hosts`), `key_download` and `lease_ends_at`.
 2. Run the `key_download` command exactly as given, within 10 minutes. It
    is a signed `nebartva-http` GET that works once; it writes the private
@@ -48,7 +51,7 @@ When the grant ends or is revoked, the container stops at once.
    ```bash
    printf '%s\n' '<ssh.known_hosts>' > ~/.ssh/ontzi_known_hosts
    ssh -i ~/.ssh/<id> -p 422 -o UserKnownHostsFile=~/.ssh/ontzi_known_hosts \
-       -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes root@<ssh.host>
+       -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes build@<ssh.host>
    ```
 
    The SSH endpoint is Ontzi's proxy; it accepts only that key for that

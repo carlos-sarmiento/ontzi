@@ -1,0 +1,36 @@
+#!/bin/bash
+# Docker's OCI runtime in the Ontzi guest: runc, without block-I/O weights.
+#
+# The guest kernel (Kata's) has neither BFQ nor iocost, so cgroup v2 has no
+# io.weight and runc refuses any container that asks for a weight
+# ("openat2 .../io.weight: no such file or directory"). A build VM shares
+# its disk with nothing, so a weight could change nothing there anyway.
+# On create and run this drops linux.resources.blockIO.weight and
+# leafWeight (per-device weights too) from the bundle's config.json, then
+# hands everything to runc unchanged. io.max limits (throttle_*) are kept;
+# the kernel has them.
+set -euo pipefail
+
+bundle=
+prev=
+for arg in "$@"; do
+    case $prev in --bundle | -b) bundle=$arg ;; esac
+    case $arg in --bundle=*) bundle=${arg#--bundle=} ;; esac
+    prev=$arg
+done
+
+case " $* " in
+*" create "* | *" run "*)
+    config=${bundle:-.}/config.json
+    if [ -f "$config" ] && jq -e '.linux.resources.blockIO // empty
+            | (.weight // .leafWeight // (.weightDevice | length > 0)) // false' \
+            "$config" >/dev/null; then
+        tmp=$(mktemp "$config.XXXXXX")
+        jq -c '.linux.resources.blockIO |= (del(.weight, .leafWeight, .weightDevice))' \
+            "$config" >"$tmp"
+        mv "$tmp" "$config"
+    fi
+    ;;
+esac
+
+exec /usr/bin/runc "$@"

@@ -48,6 +48,14 @@ echo 65536 > /sys/module/nf_conntrack/parameters/hashsize
 mkdir -p /data
 mount -t ext4 -o noatime /dev/ontzi-data /data
 mkdir -p /data/work /data/docker
+# /work belongs to the login user, build (uid 2000). A disk last used when
+# the login was root (resumed after the switch, or restored from a backup
+# of one) holds root-owned checkouts and tool caches, which build cannot
+# write: give everything under /work to build once per disk, then mark it.
+if [ ! -e /data/.ontzi-work-owner ]; then
+    chown -R 2000:2000 /data/work
+    touch /data/.ontzi-work-owner
+fi
 mount --bind /data/work /work
 
 # 4. Docker's state on the data disk.

@@ -1,0 +1,7 @@
+{
+  "default-runtime": "runc-noweight",
+  "runtimes": {
+    "runc-noweight": { "path": "/usr/local/libexec/ontzi/runc-noweight" }
+  },
+  "registry-mirrors": ["https://registry-mirror.example.com"]
+}

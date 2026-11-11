@@ -15,7 +15,7 @@ type VMSpec struct {
 	CPUs           int
 	LoopDevice     string // host loop device, attached as /dev/ontzi-data
 	NetNSPath      string // /var/run/netns/ontzi-<vm id>
-	AuthorizedKeys string // host path, bind-mounted ro at /root/.ssh/authorized_keys
+	AuthorizedKeys string // host path, bind-mounted ro at GuestAuthorizedKeys
 	HostKey        string // host path, bind-mounted ro at /etc/ssh/ssh_host_ed25519_key
 	ResolvConf     string // host path, bind-mounted ro at /etc/resolv.conf
 }

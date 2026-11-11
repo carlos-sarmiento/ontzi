@@ -149,7 +149,7 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	client, err := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+	client, err := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: runtime.GuestUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.FixedHostKey(proxyKey.Public), Timeout: 10 * time.Second})
 	if err != nil {
 		return fmt.Errorf("ssh via proxy: %w", err)
@@ -171,9 +171,13 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	}
 	checks := []struct{ name, cmd, want string }{
 		{"guest kernel differs from host", "uname -r", ""},
+		{"login is a regular user with sudo", "printf '%s:%s ' \"$(id -un)\" \"$(id -u)\"; sudo -n id -u", runtime.GuestUser + ":2000 0"},
+		{"no io.weight, weighted containers start", "test ! -e /sys/fs/cgroup/io.weight && docker run --rm --blkio-weight 10 busybox true && echo weight-ok", "weight-ok"},
+		{"pulls use the mirror", "docker info --format '{{.RegistryConfig.Mirrors}}'", "registry-mirror.example.com"},
 		{"data disk is virtio-blk at /data", "readlink -f /sys/dev/block/$(printf '%d:%d' 0x$(stat -c %t /dev/ontzi-data) 0x$(stat -c %T /dev/ontzi-data))/device/driver; findmnt -no SOURCE,FSTYPE /data", "virtio_blk"},
 		{"/work and docker on the disk", "findmnt -no FSTYPE /work; findmnt -no FSTYPE /var/lib/docker", "ext4"},
 		{"limits", "ulimit -n; cat /proc/sys/kernel/threads-max", "1048576"},
+		{"conntrack table", "cat /proc/sys/net/netfilter/nf_conntrack_max", "262144"},
 		{"docker overlay", "docker info --format '{{.Driver}}'", "overlay"},
 		{"docker run with egress", "docker run --rm busybox wget -qO- -T 10 https://github.com/ >/dev/null 2>&1; docker run --rm busybox nslookup fedoraproject.org >/dev/null && echo dns-ok", "dns-ok"},
 		{"toolchains", "go version && cargo --version && uv --version && pnpm --version", "go version"},
@@ -245,7 +249,7 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 		}
 		if err == nil {
 			s2, _ := ssh.ParsePrivateKey(k)
-			c2, e := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(s2)},
+			c2, e := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: runtime.GuestUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(s2)},
 				HostKeyCallback: ssh.FixedHostKey(proxyKey.Public), Timeout: 10 * time.Second})
 			if e != nil {
 				err = e
@@ -258,7 +262,7 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 				c2.Close()
 			}
 			// the old key must no longer work
-			if _, e := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+			if _, e := ssh.Dial("tcp", cfg.ListenSSH, &ssh.ClientConfig{User: runtime.GuestUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
 				HostKeyCallback: ssh.FixedHostKey(proxyKey.Public), Timeout: 10 * time.Second}); e == nil && err == nil {
 				err = fmt.Errorf("old key still accepted after resume")
 			}

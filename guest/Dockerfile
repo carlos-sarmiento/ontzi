@@ -15,7 +15,6 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     && alternatives --set iptables /usr/sbin/iptables-nft \
     && COREPACK_HOME=/usr/local/share/corepack corepack enable pnpm \
     && COREPACK_HOME=/usr/local/share/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare pnpm@latest --activate \
-    && chmod -R a+rX /usr/local/share/corepack \
     && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
 COPY sshd_config /etc/ssh/sshd_config
@@ -24,6 +23,8 @@ COPY entrypoint.sh /usr/local/sbin/ontzi-guest-init
 # through registry-mirror.example.com as on the host (README).
 COPY daemon.json /etc/docker/daemon.json
 COPY runc-noweight /usr/local/libexec/ontzi/runc-noweight
+# The login user owns corepack's cache: pnpm unpacks its native binary
+# there on first run (EACCES as build otherwise).
 RUN chmod 0644 /etc/ssh/sshd_config /etc/docker/daemon.json \
     && chmod 0755 /usr/local/sbin/ontzi-guest-init /usr/local/libexec/ontzi/runc-noweight \
     && rm -rf /etc/ssh/sshd_config.d && mkdir -p /root/.ssh /etc/ontzi /work /data /var/lib/docker \
@@ -33,7 +34,8 @@ RUN chmod 0644 /etc/ssh/sshd_config /etc/docker/daemon.json \
     && useradd --uid 2000 --user-group --create-home --shell /bin/bash --groups docker build \
     && usermod -p "*" build \
     && printf 'build ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/build \
-    && chmod 0440 /etc/sudoers.d/build && visudo -cf /etc/sudoers.d/build
+    && chmod 0440 /etc/sudoers.d/build && visudo -cf /etc/sudoers.d/build \
+    && chown -R build:build /usr/local/share/corepack
 
 # Login sessions get the same environment through sshd SetEnv (sshd_config).
 WORKDIR /work

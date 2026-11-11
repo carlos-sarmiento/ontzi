@@ -24,5 +24,6 @@ MaxStartups 64:30:128
 AcceptEnv LANG LC_*
 Subsystem sftp internal-sftp
 PidFile /run/sshd.pid
-# Tool caches live on the data disk; corepack's pnpm was prepared at build.
+# Tool caches live on the data disk; corepack's pnpm was prepared at build
+# and its cache is owned by build.
 SetEnv COREPACK_HOME=/usr/local/share/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 GOPATH=/work/.go GOCACHE=/work/.cache/go-build CARGO_HOME=/work/.cargo UV_CACHE_DIR=/work/.cache/uv PNPM_HOME=/work/.local/share/pnpm

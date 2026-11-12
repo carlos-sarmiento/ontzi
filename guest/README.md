@@ -19,18 +19,29 @@ and the `docker` group, which owns `/work`. Its init runs as root.
    (hash size 65536); the guest sizes both from its 512 MiB boot memory.
 3. Mount `/dev/ontzi-data` (ext4) at `/data`; bind `/data/work` to
    `/work` and `/data/docker` to `/var/lib/docker`.
-4. Start `dockerd` and wait for it. `/etc/docker/daemon.json` makes
+4. Mount each warm disk listed in `/etc/ontzi/disks` (one line per disk:
+   guest device and mount path, tab separated) at its path, and give the
+   mount point to `build` except under `/var/lib/docker`, where Docker owns
+   the store. This runs after the binds above and before `dockerd`, so a
+   disk may legitimately replace `/var/lib/docker`. A disk that will not
+   mount fails the boot: an agent that asked for its cache at a path must
+   not get a silently empty directory there.
+5. Start `dockerd` and wait for it. `/etc/docker/daemon.json` makes
    `runc-noweight` the default runtime and pulls through the mirror
    `registry-mirror.example.com`, as the host's Docker does.
-5. `exec sshd -D`.
+6. `exec sshd -D`.
 
 ## Files ontzi bind-mounts
 
-| Guest path                       | Source                                        |
-| -------------------------------- | --------------------------------------------- |
-| `/etc/ssh/ssh_host_ed25519_key` | `containers/<id>/ssh_host_ed25519_key`       |
-| `/etc/ontzi/authorized_keys`    | `containers/<id>/authorized_keys` (hop key)  |
-| `/etc/resolv.conf`              | `containers/<id>/resolv.conf`                |
+| Guest path                      | Source                                      |
+| ------------------------------- | ------------------------------------------- |
+| `/etc/ssh/ssh_host_ed25519_key` | `containers/<id>/ssh_host_ed25519_key`      |
+| `/etc/ontzi/authorized_keys`    | `containers/<id>/authorized_keys` (hop key) |
+| `/etc/resolv.conf`              | `containers/<id>/resolv.conf`               |
+| `/etc/ontzi/disks`              | `containers/<id>/disks` (warm disk list)    |
+
+Warm disks are also passed as their own block devices, `/dev/ontzi-disk-1`
+through `/dev/ontzi-disk-4`, next to `/dev/ontzi-data`.
 
 ## Gotchas
 

@@ -57,6 +57,14 @@ type Limits struct {
 	DiskGiB           int      `yaml:"disk_gib"`
 	DiskPoolGiB       int      `yaml:"disk_pool_gib"`
 	DiskFreeFloorGiB  int      `yaml:"disk_free_floor_gib"`
+	// Warm disks (docs/warm-disks.md): the warm pool has a budget of its own,
+	// apart from the container disk pool, so a large cache cannot starve
+	// containers.
+	WarmPoolGiB       int      `yaml:"warm_pool_gib"`
+	DisksPerAgent     int      `yaml:"disks_per_agent"`
+	DiskMaxGiB        int      `yaml:"disk_max_gib"`
+	DisksPerContainer int      `yaml:"disks_per_container"`
+	DiskIdle          Duration `yaml:"disk_idle"`
 	Grace             Duration `yaml:"grace"`
 	BackupMaxGiB      int      `yaml:"backup_max_gib"`
 	BackupPoolGiB     int      `yaml:"backup_pool_gib"`
@@ -87,6 +95,11 @@ type rawLimits struct {
 	DiskBytes          int64  `yaml:"disk_bytes"`
 	DiskPoolBytes      int64  `yaml:"disk_pool_bytes"`
 	DiskFreeFloorBytes int64  `yaml:"disk_free_floor_bytes"`
+	WarmPoolBytes      int64  `yaml:"warm_pool_bytes"`
+	DisksPerAgent      int    `yaml:"disks_per_agent"`
+	DiskMaxBytes       int64  `yaml:"disk_max_bytes"`
+	DisksPerContainer  int    `yaml:"disks_per_container"`
+	DiskIdle           string `yaml:"disk_idle"`
 	Grace              string `yaml:"grace"`
 	BackupMaxBytes     int64  `yaml:"backup_max_bytes"`
 	BackupPoolBytes    int64  `yaml:"backup_pool_bytes"`
@@ -168,6 +181,11 @@ func (l *Limits) UnmarshalYAML(node *yaml.Node) error {
 		DiskGiB:           size("disk_bytes", r.DiskBytes, gib),
 		DiskPoolGiB:       size("disk_pool_bytes", r.DiskPoolBytes, gib),
 		DiskFreeFloorGiB:  size("disk_free_floor_bytes", r.DiskFreeFloorBytes, gib),
+		WarmPoolGiB:       size("warm_pool_bytes", r.WarmPoolBytes, gib),
+		DisksPerAgent:     r.DisksPerAgent,
+		DiskMaxGiB:        size("disk_max_bytes", r.DiskMaxBytes, gib),
+		DisksPerContainer: r.DisksPerContainer,
+		DiskIdle:          dur("disk_idle", r.DiskIdle),
 		Grace:             dur("grace", r.Grace),
 		BackupMaxGiB:      size("backup_max_bytes", r.BackupMaxBytes, gib),
 		BackupPoolGiB:     size("backup_pool_bytes", r.BackupPoolBytes, gib),
@@ -270,6 +288,8 @@ func (l Limits) validate() error {
 		{"max_memory_bytes", l.MaxMemoryGiB}, {"default_cpus", l.DefaultCPUs}, {"max_cpus", l.MaxCPUs},
 		{"disk_bytes", l.DiskGiB}, {"disk_pool_bytes", l.DiskPoolGiB}, {"disk_free_floor_bytes", l.DiskFreeFloorGiB},
 		{"backup_max_bytes", l.BackupMaxGiB}, {"backup_pool_bytes", l.BackupPoolGiB},
+		{"warm_pool_bytes", l.WarmPoolGiB}, {"disks_per_agent", l.DisksPerAgent},
+		{"disk_max_bytes", l.DiskMaxGiB}, {"disks_per_container", l.DisksPerContainer},
 	}
 	for _, i := range ints {
 		if i.v <= 0 {
@@ -284,7 +304,7 @@ func (l Limits) validate() error {
 		{"max_grant", l.MaxGrant.Duration}, {"grace", l.Grace.Duration},
 		{"backup_retention", l.BackupRetention.Duration}, {"transfer_ttl", l.TransferTTL.Duration},
 		{"reconcile_interval", l.ReconcileInterval.Duration}, {"boot_timeout", l.BootTimeout.Duration},
-		{"stop_timeout", l.StopTimeout.Duration},
+		{"stop_timeout", l.StopTimeout.Duration}, {"disk_idle", l.DiskIdle.Duration},
 	}
 	for _, d := range durs {
 		if d.v <= 0 {
@@ -300,6 +320,10 @@ func (l Limits) validate() error {
 		return errors.New("limits.default_lease is below min_lease")
 	case l.MaxMemoryGiB > l.MemoryPoolGiB:
 		return errors.New("limits.max_memory_bytes exceeds memory_pool_bytes")
+	case l.DiskMaxGiB > l.WarmPoolGiB:
+		// A disk larger than the whole warm pool could never be filled: the
+		// fill needs room for its working image next to the sealed version.
+		return errors.New("limits.disk_max_bytes exceeds warm_pool_bytes")
 	}
 	return nil
 }

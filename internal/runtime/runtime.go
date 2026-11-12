@@ -5,19 +5,37 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
+
+// GuestDisksFile is where a container's warm-disk list is bound read-only: one
+// line per disk, device and mount path, tab separated. The guest entrypoint
+// mounts each listed device after its /data binds and before dockerd.
+const GuestDisksFile = "/etc/ontzi/disks"
+
+// GuestDiskDevice is the guest device name of a container's warm-disk slot.
+func GuestDiskDevice(slot int) string { return fmt.Sprintf("/dev/ontzi-disk-%d", slot) }
+
+// GuestDisk is one warm disk attached to a VM as its own block device.
+type GuestDisk struct {
+	HostDevice  string // host loop device backing the image
+	GuestDevice string // /dev/ontzi-disk-<slot>
+	MountPath   string // where the guest entrypoint mounts it
+}
 
 // VMSpec is what create step 5 needs to start one VM.
 type VMSpec struct {
 	VMID           string // <container id>-<vm_seq>
 	MemoryGiB      int
 	CPUs           int
-	LoopDevice     string // host loop device, attached as /dev/ontzi-data
-	NetNSPath      string // /var/run/netns/ontzi-<vm id>
-	AuthorizedKeys string // host path, bind-mounted ro at GuestAuthorizedKeys
-	HostKey        string // host path, bind-mounted ro at /etc/ssh/ssh_host_ed25519_key
-	ResolvConf     string // host path, bind-mounted ro at /etc/resolv.conf
+	LoopDevice     string      // host loop device, attached as /dev/ontzi-data
+	NetNSPath      string      // /var/run/netns/ontzi-<vm id>
+	AuthorizedKeys string      // host path, bind-mounted ro at GuestAuthorizedKeys
+	HostKey        string      // host path, bind-mounted ro at /etc/ssh/ssh_host_ed25519_key
+	ResolvConf     string      // host path, bind-mounted ro at /etc/resolv.conf
+	Disks          []GuestDisk // warm disks, in slot order
+	DisksList      string      // host path, bind-mounted ro at GuestDisksFile
 }
 
 // Runtime is the host interface the lifecycle uses. The containerd
@@ -37,6 +55,18 @@ type Runtime interface {
 	Unmount(ctx context.Context, dir string) error
 	// DiskAllocatedBytes is the allocated (du) size of a file.
 	DiskAllocatedBytes(path string) (int64, error)
+	// UnsharedBytes is the bytes of path that FIEMAP does not flag shared: a
+	// fresh copy of a large sealed image counts near 0 and grows with what its
+	// VM writes. It is what copies count against the container disk pool by.
+	UnsharedBytes(path string) (int64, error)
+	// CloneFile makes dst a copy of src, preferring an instant reflink
+	// (ioctl FICLONE). reflink is false when the filesystem refused it and a
+	// sparse copy was made instead.
+	CloneFile(ctx context.Context, src, dst string) (reflink bool, err error)
+	// Fsck replays an image's journal and fixes what it can (e2fsck -p).
+	// Exit 0 (clean) and 1 (errors corrected) are success; anything else is
+	// an error, and the fill must then be discarded.
+	Fsck(ctx context.Context, path string) error
 	// FreeBytes is the free space of the filesystem holding path.
 	FreeBytes(path string) (int64, error)
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Ontzi guest init, run under tini. Order is fixed by the implementation
-# plan: cgroup2, threads-max, data disk, docker dir, dockerd, sshd.
+# plan: cgroup2, threads-max, data disk, docker dir, warm disks, dockerd,
+# sshd.
 set -euo pipefail
 
 log() { echo "ontzi-guest: $*" >&2; }
@@ -61,7 +62,34 @@ mount --bind /data/work /work
 # 4. Docker's state on the data disk.
 mount --bind /data/docker /var/lib/docker
 
-# 5. dockerd (inherits RLIMIT_NOFILE/NPROC from the OCI spec).
+# 5. Warm disks (docs/warm-disks.md). ontzi binds the container's disk list
+# read-only at /etc/ontzi/disks: one line per disk, guest device and mount
+# path, tab separated. They mount after the binds above and before dockerd
+# starts, so a disk can legitimately replace /var/lib/docker, and they are
+# fatal if they fail: an agent that asked for its cache at a path must not
+# get a silently empty directory there.
+if [ -s /etc/ontzi/disks ]; then
+    while IFS=$'\t' read -r dev mnt; do
+        [ -n "$dev" ] && [ -n "$mnt" ] || continue
+        if [ ! -b "$dev" ]; then
+            log "warm disk $dev for $mnt is not a block device"
+            exit 1
+        fi
+        mkdir -p "$mnt"
+        if ! mount -t ext4 -o noatime "$dev" "$mnt"; then
+            log "cannot mount warm disk $dev at $mnt"
+            exit 1
+        fi
+        # The disk belongs to the login user, build (uid 2000), as /work
+        # does, except where Docker owns the store itself.
+        case "$mnt" in
+            /var/lib/docker*) : ;;
+            *) chown 2000:2000 "$mnt" ;;
+        esac
+    done < /etc/ontzi/disks
+fi
+
+# 6. dockerd (inherits RLIMIT_NOFILE/NPROC from the OCI spec).
 mkdir -p /run/docker
 dockerd --host unix:///run/docker.sock >/var/log/dockerd.log 2>&1 &
 for _ in $(seq 1 120); do
@@ -72,6 +100,6 @@ for _ in $(seq 1 120); do
 done
 docker info >/dev/null 2>&1 || { log "dockerd did not start"; tail -50 /var/log/dockerd.log >&2; exit 1; }
 
-# 6. sshd in the foreground; ontzi waits for port 22.
+# 7. sshd in the foreground; ontzi waits for port 22.
 mkdir -p /run/sshd
 exec /usr/sbin/sshd -D -e

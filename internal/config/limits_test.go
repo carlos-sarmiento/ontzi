@@ -52,6 +52,11 @@ max_grant: 7d
 disk_bytes: 214748364800
 disk_pool_bytes: 644245094400
 disk_free_floor_bytes: 107374182400
+warm_pool_bytes: 322122547200
+disks_per_agent: 4
+disk_max_bytes: 214748364800
+disks_per_container: 4
+disk_idle: 30d
 grace: 1h
 backup_max_bytes: 4294967296
 backup_pool_bytes: 214748364800
@@ -82,6 +87,8 @@ func TestLimitsDecode(t *testing.T) {
 		DefaultCPUs: 4, MaxCPUs: 16,
 		DefaultLease: Duration{4 * time.Hour}, MinLease: Duration{15 * time.Minute}, MaxGrant: Duration{168 * time.Hour},
 		DiskGiB: 200, DiskPoolGiB: 600, DiskFreeFloorGiB: 100, Grace: Duration{time.Hour},
+		WarmPoolGiB: 300, DisksPerAgent: 4, DiskMaxGiB: 200, DisksPerContainer: 4,
+		DiskIdle:     Duration{30 * 24 * time.Hour},
 		BackupMaxGiB: 4, BackupPoolGiB: 200, BackupRetention: Duration{48 * time.Hour},
 		TransferTTL: Duration{10 * time.Minute}, ReconcileInterval: Duration{time.Minute},
 		BootTimeout: Duration{2 * time.Minute}, StopTimeout: Duration{30 * time.Second},
@@ -102,6 +109,15 @@ func TestLimitsDecode(t *testing.T) {
 		{"default over max", "default_cpus: 4", "default_cpus: 32", "default_cpus"},
 		{"lease below min", "default_lease: 4h", "default_lease: 10m", "default_lease"},
 		{"memory over pool", "max_memory_bytes: 34359738368", "max_memory_bytes: 137438953472", "max_memory_bytes"},
+		{"warm pool zero", "warm_pool_bytes: 322122547200", "warm_pool_bytes: 0", "warm_pool_bytes"},
+		{"warm pool partial GiB", "warm_pool_bytes: 322122547200", "warm_pool_bytes: 322122547201", "warm_pool_bytes"},
+		{"disk max partial GiB", "disk_max_bytes: 214748364800", "disk_max_bytes: 214748364801", "disk_max_bytes"},
+		{"disk idle bare", "disk_idle: 30d", "disk_idle: 2592000", "disk_idle"},
+		{"disk idle zero", "disk_idle: 30d", "disk_idle: 0d", "disk_idle"},
+		{"disks per agent zero", "disks_per_agent: 4", "disks_per_agent: 0", "disks_per_agent"},
+		{"disks per container zero", "disks_per_container: 4", "disks_per_container: 0", "disks_per_container"},
+		{"disk over warm pool", "warm_pool_bytes: 322122547200", "warm_pool_bytes: 107374182400", "warm_pool_bytes"},
+		{"old warm GiB key", "warm_pool_bytes: 322122547200", "warm_pool_gib: 300", "warm_pool_gib"},
 	} {
 		doc := strings.Replace(limitsDoc, c.from, c.to, 1)
 		if doc == limitsDoc {

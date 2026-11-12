@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,16 +27,35 @@ type fakeRuntime struct {
 	failBoot   bool
 	failDetach error
 	onStart    func(spec runtime.VMSpec) // runs inside StartVM
+	// Warm disks. onCreateDisk blocks inside CreateDisk (a test claims the
+	// disk there to make a concurrent fill lose its race); cloneSparse makes
+	// every clone take the sparse-copy path; unshared overrides a file's
+	// unshared byte count; fsckErr fails the next e2fsck.
+	onCreateDisk  func(path string)
+	cloneSparse   bool
+	failDetachFor map[string]bool // paths whose detach fails
+	clones        map[string]bool // dst -> reflinked
+	unshared      map[string]int64
+	unsharedCalls int
+	fsckErr       error
+	fscked        []string
 }
 
 func newFake() *fakeRuntime {
-	return &fakeRuntime{loops: map[string]string{}, mounts: map[string]string{}, vms: map[string]bool{}, netns: map[string]bool{}, free: 1 << 50}
+	return &fakeRuntime{loops: map[string]string{}, mounts: map[string]string{}, vms: map[string]bool{}, netns: map[string]bool{},
+		clones: map[string]bool{}, unshared: map[string]int64{}, free: 1 << 50}
 }
 
 // diskFS is the directory standing in for a disk image's filesystem.
 func diskFS(path string) string { return path + ".fs" }
 
 func (f *fakeRuntime) CreateDisk(_ context.Context, path string, _ int) error {
+	f.mu.Lock()
+	hook := f.onCreateDisk
+	f.mu.Unlock()
+	if hook != nil {
+		hook(path)
+	}
 	if err := os.WriteFile(path, []byte("disk"), 0o600); err != nil {
 		return err
 	}
@@ -56,6 +76,9 @@ func (f *fakeRuntime) DetachLoop(_ context.Context, path string) error {
 	defer f.mu.Unlock()
 	if f.failDetach != nil {
 		return f.failDetach
+	}
+	if f.failDetachFor[path] {
+		return fmt.Errorf("losetup -d %s: device busy", path)
 	}
 	for d, b := range f.loops {
 		if b == path {
@@ -111,6 +134,100 @@ func (f *fakeRuntime) DiskAllocatedBytes(path string) (int64, error) {
 	return 1 << 20, nil
 }
 func (f *fakeRuntime) FreeBytes(string) (int64, error) { return f.free, nil }
+
+// CloneFile copies the image and the directory that stands in for its
+// filesystem. cloneSparse stands in for a filesystem that refuses FICLONE.
+func (f *fakeRuntime) CloneFile(_ context.Context, src, dst string) (bool, error) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return false, err
+	}
+	if err := copyTree(diskFS(src), diskFS(dst)); err != nil {
+		return false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reflink := !f.cloneSparse
+	f.clones[dst] = reflink
+	return reflink, nil
+}
+
+// cloneResult reports whether dst was cloned by reflink (false: sparse copy).
+func (f *fakeRuntime) cloneResult(dst string) (bool, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.clones[dst]
+	return r, ok
+}
+
+// UnsharedBytes is the file's size, so a fresh copy of a small image counts
+// near nothing; unshared overrides it (tests simulate a VM that wrote data).
+func (f *fakeRuntime) UnsharedBytes(path string) (int64, error) {
+	f.mu.Lock()
+	f.unsharedCalls++
+	ov, ok := f.unshared[path]
+	f.mu.Unlock()
+	if ok {
+		return ov, nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+func (f *fakeRuntime) Fsck(_ context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fscked = append(f.fscked, path)
+	return f.fsckErr
+}
+
+// fsckPath reports whether e2fsck ran on path.
+func (f *fakeRuntime) fsckPath(path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.fscked {
+		if p == path {
+			return true
+		}
+	}
+	return false
+}
+
+// copyTree copies a stand-in filesystem directory, if it exists.
+func copyTree(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := copyTree(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (f *fakeRuntime) SetupNetwork(_ context.Context, vmID string) (string, string, error) {
 	f.mu.Lock()

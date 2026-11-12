@@ -112,10 +112,32 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		note("expired transfers", err)
 	}
 
+	// Warm disks, after the container rows have settled: rules 1-3 in order,
+	// then idle expiry (docs/warm-disks.md).
+	note("warm disks", m.reconcileDisks(ctx))
+
 	// Orphans.
 	note("orphans", m.removeOrphans(ctx))
 
-	// Disk pressure.
+	// Disk pressure: only the volume's real free space stops a container.
+	// The container disk pool (data disks by allocated size, copies by their
+	// unshared bytes) counts stopped containers too, so stopping one never
+	// shrinks it; admission enforces it, and here it only alerts, once per
+	// crossing.
+	var poolBytes int64
+	if err := m.st.Tx(ctx, func(t *store.Tx) error {
+		var err error
+		poolBytes, err = m.liveDiskBytes(t)
+		return err
+	}); err != nil {
+		note("disk pool", err)
+	} else if poolBytes >= int64(m.cfg.Limits.DiskPoolGiB)<<30 {
+		if m.poolAlerted.CompareAndSwap(false, true) {
+			m.notify.Alert(ctx, "ontzi container disk pool full", fmt.Sprintf("the container disk pool holds %d of %d GiB; creates and copies are refused until containers are destroyed", poolBytes>>30, m.cfg.Limits.DiskPoolGiB))
+		}
+	} else {
+		m.poolAlerted.Store(false)
+	}
 	if free, err := m.rt.FreeBytes(m.dataDir); err == nil {
 		if free < int64(m.cfg.Limits.DiskFreeFloorGiB)<<30 {
 			if rows, err := st.ContainersIn(ctx, store.StateRunning); err == nil && len(rows) > 0 {

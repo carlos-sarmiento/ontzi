@@ -44,8 +44,9 @@ func TestToolsListAndErrorShape(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "create,extend,list,release,restore,resume,takeover" && len(names) != 7 {
-		t.Fatalf("tools %v", names)
+	want := "create,disk_create,disk_delete,disk_list,extend,list,release,restore,resume,takeover"
+	if got := strings.Join(names, ","); got != want {
+		t.Fatalf("tools = %v, want %s", names, want)
 	}
 	// takeover with an ontzi.use grant -> takeover_grant_required.
 	out = rpc(t, h, id, "tools/call", map[string]any{"name": "takeover", "arguments": map[string]any{"id": "ctr_x"}})

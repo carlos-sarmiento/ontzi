@@ -301,27 +301,38 @@ func (h *Host) NetNamespaces(ctx context.Context) ([]string, error) {
 
 // SpecOpts builds the OCI spec options for a VM (exported for tests).
 func SpecOpts(spec VMSpec, image containerd.Image) []oci.SpecOpts {
-	return []oci.SpecOpts{
+	mounts := []specs.Mount{
+		{Destination: GuestAuthorizedKeys, Type: "bind", Source: spec.AuthorizedKeys, Options: []string{"rbind", "ro"}},
+		{Destination: "/etc/ssh/ssh_host_ed25519_key", Type: "bind", Source: spec.HostKey, Options: []string{"rbind", "ro"}},
+		{Destination: "/etc/resolv.conf", Type: "bind", Source: spec.ResolvConf, Options: []string{"rbind", "ro"}},
+	}
+	opts := []oci.SpecOpts{
 		oci.WithImageConfig(image),
 		oci.WithHostname(spec.VMID),
 		oci.WithPrivileged,
-		// The loop device only; never oci.WithHostDevices (R3).
+		// The loop devices only; never oci.WithHostDevices (R3).
 		oci.WithDevices(spec.LoopDevice, GuestDataDevice, "rwm"),
 		oci.WithMemoryLimit(uint64(spec.MemoryGiB) << 30),
 		oci.WithCPUCFS(int64(spec.CPUs)*100000, 100000),
 		oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: spec.NetNSPath}),
-		oci.WithMounts([]specs.Mount{
-			{Destination: GuestAuthorizedKeys, Type: "bind", Source: spec.AuthorizedKeys, Options: []string{"rbind", "ro"}},
-			{Destination: "/etc/ssh/ssh_host_ed25519_key", Type: "bind", Source: spec.HostKey, Options: []string{"rbind", "ro"}},
-			{Destination: "/etc/resolv.conf", Type: "bind", Source: spec.ResolvConf, Options: []string{"rbind", "ro"}},
-		}),
+	}
+	// Each warm disk is its own block device, /dev/ontzi-disk-<slot>: the
+	// guest entrypoint reads the list bound at GuestDisksFile to know which
+	// device to mount where (docs/warm-disks.md).
+	for _, d := range spec.Disks {
+		opts = append(opts, oci.WithDevices(d.HostDevice, d.GuestDevice, "rwm"))
+	}
+	if spec.DisksList != "" {
+		mounts = append(mounts, specs.Mount{Destination: GuestDisksFile, Type: "bind", Source: spec.DisksList, Options: []string{"rbind", "ro"}})
+	}
+	opts = append(opts, oci.WithMounts(mounts))
+	return append(opts,
 		oci.WithRlimit(&specs.POSIXRlimit{Type: "RLIMIT_NOFILE", Hard: 1048576, Soft: 1048576}),
 		oci.WithRlimit(&specs.POSIXRlimit{Type: "RLIMIT_NPROC", Hard: ^uint64(0), Soft: ^uint64(0)}),
 		// containerd's default spec sets no_new_privs, which every guest
 		// process inherits, so GuestUser's sudo could never gain root (D-03).
 		// The VM boundary, not this flag, is what isolates the host.
-		withNewPrivileges,
-	}
+		withNewPrivileges)
 }
 
 func withNewPrivileges(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {

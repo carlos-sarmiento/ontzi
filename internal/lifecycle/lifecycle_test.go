@@ -69,6 +69,8 @@ func testConfig(dir string) *config.Config {
 			DefaultMemoryGiB: 8, MaxMemoryGiB: 32, DefaultCPUs: 4, MaxCPUs: 16,
 			DefaultLease: d(4 * time.Hour), MinLease: d(15 * time.Minute), MaxGrant: d(7 * 24 * time.Hour),
 			DiskGiB: 200, DiskPoolGiB: 600, DiskFreeFloorGiB: 100, Grace: d(time.Hour),
+			WarmPoolGiB: 300, DisksPerAgent: 4, DiskMaxGiB: 200, DisksPerContainer: 4,
+			DiskIdle:     d(30 * 24 * time.Hour),
 			BackupMaxGiB: 4, BackupPoolGiB: 200, BackupRetention: d(48 * time.Hour),
 			TransferTTL: d(10 * time.Minute), ReconcileInterval: d(time.Minute),
 			BootTimeout: d(2 * time.Minute), StopTimeout: d(30 * time.Second),
@@ -88,6 +90,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvTweak(t, nil)
+}
+
+// newEnvTweak is newEnv with the limits adjusted before the Manager is built.
+func newEnvTweak(t *testing.T, tweak func(*config.Limits)) *env {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "ontzi.db"))
 	if err != nil {
@@ -98,7 +106,11 @@ func newEnv(t *testing.T) *env {
 	st.SetClock(clk.now)
 	rt := newFake()
 	al := &alerts{}
-	m := New(testConfig(dir), st, rt, al, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg := testConfig(dir)
+	if tweak != nil {
+		tweak(&cfg.Limits)
+	}
+	m := New(cfg, st, rt, al, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	cl := &closer{}
 	m.SetSessionCloser(cl)
 	if err := m.EnsureDirs(); err != nil {

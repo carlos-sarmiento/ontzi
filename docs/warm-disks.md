@@ -170,22 +170,24 @@ filled it (the `container_disks` row with mode `fill` and the latest
    case names, and any `v<n>.img` with n below `version`: delete it.
 
 - `empty` and `ready` disks with `last_used_at` older than
-  `disk_idle_days`: delete their images, mark `deleted`, log
+  `disk_idle`: delete their images, mark `deleted`, log
   `disk_expired`.
 
 ## Pools and Limits
 
-- **Warm pool** (`limits.warm_pool_gib`, default 300): the allocated bytes
+- **Warm pool** (`limits.warm_pool_bytes`, default 300 GiB): the allocated bytes
   of every sealed and working image. A budget of its own, apart from the
   600 GiB container disk pool, so a large cache cannot starve containers.
   `disk_create` and fills check it.
 - **Copies** count against the container disk pool by their **unshared**
   bytes: the extents FIEMAP does not flag `FIEMAP_EXTENT_SHARED`. A fresh
   copy of a 150 GiB cache counts near 0 and grows with what its VM writes.
-  The reconciler's disk-pressure check uses the same count; the real free
-  space of `/var/lib` stays the hard stop.
-- `limits.disks_per_agent` (default 4), `limits.disk_max_gib` (200),
-  `limits.disks_per_container` (4), `limits.disk_idle_days` (30).
+  Admission uses this count. The reconciler only alerts (once per crossing)
+  when it reaches the pool: stopped containers keep their disks, so stopping
+  one would not shrink it. The real free space of `/var/lib` stays the
+  only reason the reconciler stops a container.
+- `limits.disks_per_agent` (default 4), `limits.disk_max_bytes` (200 GiB),
+  `limits.disks_per_container` (4), `limits.disk_idle` (`30d`).
 
 ## Verification
 

@@ -82,7 +82,7 @@ func TestSkillsListPassThroughKeepsBody(t *testing.T) {
 	pad := strings.Repeat("x", maxSkillsListBody)
 	out := rpc(t, h, id, "tools/list", map[string]any{"_meta": map[string]any{"pad": pad}})
 	tools, _ := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 7 {
+	if len(tools) != 10 {
 		t.Fatalf("large request lost: %v", out)
 	}
 	// An ordinary small call reaches the tool with its arguments.

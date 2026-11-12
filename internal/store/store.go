@@ -46,6 +46,20 @@ const (
 	BackupEvicted   = "evicted"
 )
 
+// Disk states (exhaustive), docs/warm-disks.md.
+const (
+	DiskEmpty   = "empty"   // created, never sealed (version 0)
+	DiskFilling = "filling" // a working image is attached to one VM
+	DiskReady   = "ready"   // a sealed version exists
+	DiskDeleted = "deleted" // images removed; the row is kept
+)
+
+// Container-disk modes (exhaustive).
+const (
+	DiskModeFill = "fill" // one container fills the disk; ends at its stop
+	DiskModeCopy = "copy" // a per-container clone of the sealed version
+)
+
 // ErrNotFound means no row matched (including rows owned by another session).
 var ErrNotFound = errors.New("store: not found")
 
@@ -127,6 +141,43 @@ type Event struct {
 	Detail      map[string]any
 }
 
+// eventKinds is the events.kind CHECK list. The released schema
+// (PRAGMA user_version 0) had the base list; the warm-disk kinds arrived with
+// version 1, which migrate() installs by rebuilding the table.
+const eventKinds = `'create','extend','stop','resume','restore','destroy','backup_taken','backup_skipped','backup_failed','backup_evicted','backup_expired','key_issued','key_downloaded','grant_revoked','orphan_removed','refused','takeover','disk_create','disk_fill','disk_seal','disk_fill_discarded','disk_copy','disk_delete','disk_expired'`
+
+// disksSchema is the part of the schema that version 1 adds.
+const disksSchema = `
+CREATE TABLE IF NOT EXISTS disks (
+  id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size_gib INTEGER NOT NULL,
+  mount_path TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('empty','filling','ready','deleted')),
+  version INTEGER NOT NULL DEFAULT 0,
+  filling_container_id TEXT,
+  created_at INTEGER NOT NULL,
+  sealed_at INTEGER,
+  last_used_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS disks_agent_name ON disks(agent, name) WHERE state<>'deleted';
+CREATE TABLE IF NOT EXISTS container_disks (
+  container_id TEXT NOT NULL,
+  disk_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('fill','copy')),
+  version INTEGER,
+  slot INTEGER NOT NULL,
+  mount_path TEXT NOT NULL,
+  ended_at INTEGER,
+  PRIMARY KEY (container_id, slot)
+);
+CREATE INDEX IF NOT EXISTS container_disks_disk ON container_disks(disk_id);
+`
+
+// schemaVersion is the PRAGMA user_version this build needs.
+const schemaVersion = 1
+
 // Store wraps the database.
 type Store struct {
 	db  *sql.DB
@@ -205,7 +256,55 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, now: time.Now}, nil
+}
+
+// migrate brings a database written by an older build up to schemaVersion.
+// Production already has the version 0 schema, whose events.kind CHECK list
+// predates the warm-disk kinds; a CHECK constraint cannot be altered in place,
+// so events is rebuilt (create events_new with the extended CHECK, copy, drop,
+// rename, recreate its index) and the new tables are added, all in one
+// transaction, before user_version is raised. A database already at or above
+// schemaVersion is left alone.
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return fmt.Errorf("store: user_version: %w", err)
+	}
+	if v >= schemaVersion {
+		return nil
+	}
+	if v != 0 {
+		return fmt.Errorf("store: unknown schema version %d", v)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+CREATE TABLE events_new (
+  at INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  container_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN (` + eventKinds + `)),
+  detail TEXT NOT NULL
+);
+INSERT INTO events_new (at, session_id, agent, container_id, kind, detail)
+  SELECT at, session_id, agent, container_id, kind, detail FROM events;
+DROP TABLE events;
+ALTER TABLE events_new RENAME TO events;
+CREATE INDEX IF NOT EXISTS events_container ON events(container_id);
+` + disksSchema + `
+PRAGMA user_version = ` + fmt.Sprint(schemaVersion) + `;`); err != nil {
+		return fmt.Errorf("store: migrate to v%d: %w", schemaVersion, err)
+	}
+	return tx.Commit()
 }
 
 // SetClock replaces the clock (tests).

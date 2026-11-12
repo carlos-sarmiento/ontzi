@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -50,6 +51,11 @@ const (
 	CodeGraceOver             = "grace_over"
 	CodeBackupUnavailable     = "backup_unavailable"
 	CodeTakeoverGrantRequired = "takeover_grant_required"
+	CodeDiskBusy              = "disk_busy"
+	CodeDiskNotReady          = "disk_not_ready"
+	CodeDiskExists            = "disk_exists"
+	CodeDiskLimit             = "disk_limit"
+	CodeWarmPoolFull          = "warm_pool_full"
 	CodeInternal              = "internal"
 )
 
@@ -83,7 +89,12 @@ type Manager struct {
 	transferMu     sync.Mutex
 	transferClaims map[string]chan struct{} // handle -> closed when its claim ends
 	destroyAlerted sync.Map                 // container id -> struct{}: destroy failure alerted
-	dataDir        string
+	poolAlerted    atomic.Bool              // container disk pool full alerted, until it drops below
+	// diskMu orders rule 3's orphan sweep against every change that makes a
+	// warm-disk image file legitimate (claim, seal, discard, delete, create),
+	// so the sweep never reads rows older than the files it lists.
+	diskMu  sync.Mutex
+	dataDir string
 	// stopWG tracks background stops (revocation hook, reconciler).
 	stopWG       sync.WaitGroup
 	leftoverDirs []string
@@ -131,7 +142,7 @@ func (m *Manager) GuestHostKeyPub(id string) string {
 
 // EnsureDirs creates the data directories (mode 0700).
 func (m *Manager) EnsureDirs() error {
-	for _, d := range []string{m.dataDir, m.ContainersDir(), m.transfersDir(), m.backupsDir(), filepath.Join(m.dataDir, "state")} {
+	for _, d := range []string{m.dataDir, m.ContainersDir(), m.disksDir(), m.transfersDir(), m.backupsDir(), filepath.Join(m.dataDir, "state")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
@@ -155,6 +166,9 @@ type CreateRequest struct {
 	MemoryGiB       int
 	CPUs            int
 	DurationMinutes int
+	// Disks are the warm disks to attach, at most limits.disks_per_container
+	// of them and at most one fill (docs/warm-disks.md).
+	Disks []DiskSpec
 }
 
 // Issued is create/resume/restore's output.
@@ -163,6 +177,9 @@ type Issued struct {
 	Handle      string
 	LeaseEndsAt time.Time
 	Clamped     bool
+	// Disks is every warm disk attached, each with the path the guest mounts
+	// it at.
+	Disks []DiskOutcome
 }
 
 // Normalize applies defaults and validates ranges.
@@ -239,6 +256,20 @@ func (m *Manager) liveDiskBytes(t *store.Tx) (int64, error) {
 			return 0, err
 		}
 		sum += n
+		rows, err := t.ContainerDisks(id)
+		if err != nil {
+			return 0, err
+		}
+		for _, r := range rows {
+			if r.Mode != store.DiskModeCopy {
+				continue
+			}
+			n, err := m.rt.UnsharedBytes(m.copyPath(id, r.Slot))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 0, err
+			}
+			sum += n
+		}
 	}
 	return sum, nil
 }
@@ -280,6 +311,7 @@ func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateReq
 		CPUs: req.CPUs, CreatedAt: now, LeaseEndsAt: lease, VMSeq: 1,
 	}
 	var refusal *Error
+	var want []diskAttach
 	err := m.st.Tx(ctx, func(t *store.Tx) error {
 		if err := m.admit(t, caller, req.MemoryGiB, true); err != nil {
 			var e *Error
@@ -289,6 +321,18 @@ func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateReq
 			}
 			return err
 		}
+		// Step 1 also checks every disk asked for: ownership by this agent, the
+		// state its mode needs, and room in the warm pool for a working image.
+		a, err := m.checkDisks(t, caller, req.Disks)
+		if err != nil {
+			var e *Error
+			if errors.As(err, &e) {
+				refusal = e
+				return nil
+			}
+			return err
+		}
+		want = a
 		return t.InsertContainer(c)
 	})
 	if err != nil {
@@ -301,6 +345,12 @@ func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateReq
 	fail := func(cause error) (*Issued, error) {
 		m.log.Error("provision failed", "container", id, "err", cause)
 		m.destroyLocked(ctx, c.ID)
+		var e *Error
+		if errors.As(cause, &e) {
+			// A refusal the destroy steps just discarded (disk_busy) is the
+			// caller's error, not a provision failure.
+			return nil, e
+		}
 		return nil, errf(CodeProvisionFailed, "the container could not be provisioned")
 	}
 	// Step 3: disk.
@@ -319,11 +369,25 @@ func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateReq
 			return fail(err)
 		}
 	}
-	return m.bootAndIssue(ctx, caller, c, store.StateProvisioning, loop, kind, clamped, map[string]any{"memory_gib": req.MemoryGiB, "cpus": req.CPUs})
+	// Warm disks (docs/warm-disks.md): the fill claim comes first, in its own
+	// transaction, so the orphan sweep never sees an unnamed working image;
+	// then the images are made. Any failure runs the destroy steps, which
+	// discard the fill under the seal's WHERE and so leave another create's
+	// fill alone.
+	if err := m.claimFills(ctx, caller, id, want); err != nil {
+		return fail(err)
+	}
+	if err := m.cloneCopies(ctx, caller, id, want); err != nil {
+		return fail(err)
+	}
+	return m.bootAndIssue(ctx, caller, c, store.StateProvisioning, loop, kind, clamped, true, map[string]any{"memory_gib": req.MemoryGiB, "cpus": req.CPUs})
 }
 
 // bootAndIssue runs steps 4-7 for the row's current VM ID.
-func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Container, _ string, loop, kind string, clamped bool, detail map[string]any) (*Issued, error) {
+// bootAndIssue boots one VM for a container and issues its key. attachFills
+// says whether this boot claimed the container's fills: create and restore pass
+// true, resume false, because a fill ends with the VM that claimed it.
+func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Container, _ string, loop, kind string, clamped bool, attachFills bool, detail map[string]any) (*Issued, error) {
 	id := c.ID
 	fail := func(cause error) (*Issued, error) {
 		m.log.Error("provision failed", "container", id, "vm", c.VMID(), "err", cause)
@@ -376,11 +440,21 @@ func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Cont
 	}); err != nil && !errors.Is(err, store.ErrConflict) {
 		return fail(err)
 	}
+	// Warm disks the container still owns: every copy, and the fill only while
+	// it is open (a resume reattaches copies and no fill).
+	guestDisks, outcomes, err := m.attachContainerDisks(ctx, id, attachFills)
+	if err != nil {
+		return fail(err)
+	}
 	spec := runtime.VMSpec{
 		VMID: vmID, MemoryGiB: c.MemoryGiB, CPUs: c.CPUs, LoopDevice: loop, NetNSPath: netns,
 		AuthorizedKeys: filepath.Join(m.containerDir(id), "authorized_keys"),
 		HostKey:        filepath.Join(m.containerDir(id), "ssh_host_ed25519_key"),
 		ResolvConf:     resolv,
+		Disks:          guestDisks,
+	}
+	if len(guestDisks) > 0 {
+		spec.DisksList = m.disksListFile(id)
 	}
 	if err := m.rt.StartVM(ctx, spec); err != nil {
 		return fail(err)
@@ -441,7 +515,7 @@ func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Cont
 		_ = m.st.LogEvent(ctx, store.Event{SessionID: caller.SessionID, Agent: caller.Agent, ContainerID: id, Kind: "grant_revoked", Detail: map[string]any{"grant_id": caller.GrantID, "during": "provisioning"}})
 		return nil, errf(CodeGrantRevoked, "the grant was revoked while the container was being provisioned")
 	}
-	return &Issued{ID: id, Handle: handle, LeaseEndsAt: lease, Clamped: clamped}, nil
+	return &Issued{ID: id, Handle: handle, LeaseEndsAt: lease, Clamped: clamped, Disks: outcomes}, nil
 }
 
 // writeFile atomically writes a file the guest reads through a read-only bind
@@ -587,6 +661,10 @@ func (m *Manager) Stop(ctx context.Context, id, reason, agent string) error {
 	if err := m.teardownVM(ctx, vmID); err != nil {
 		m.log.Error("vm teardown incomplete; reconciler will retry", "container", id, "vm", vmID, "err", err)
 	}
+	// Warm disks: the fill ends now that the VM is gone. It comes after the
+	// teardown, which may have SIGKILLed the task after 30 s, so the guest may
+	// never have unmounted the file system.
+	m.endFills(ctx, c, reason)
 	// Step 4: backup.
 	backupID := m.takeBackup(ctx, c)
 	// Step 5.
@@ -658,6 +736,13 @@ func (m *Manager) destroyLocked(ctx context.Context, id string) {
 	if err := m.rt.DetachLoop(ctx, m.diskPath(id)); err != nil {
 		m.log.Error("destroy: detach loop; reconciler will retry", "container", id, "err", err)
 		m.destroyFailed(ctx, id, "detach loop", err)
+		return
+	}
+	// Warm disks: copies are the container's own images and go with it; an
+	// open fill is discarded, never sealed (a failed create destroys itself).
+	if err := m.destroyDisks(ctx, c); err != nil {
+		m.log.Error("destroy: warm disks; reconciler will retry", "container", id, "err", err)
+		m.destroyFailed(ctx, id, "warm disks", err)
 		return
 	}
 	if err := os.RemoveAll(m.containerDir(id)); err != nil {
@@ -752,6 +837,22 @@ func (m *Manager) Takeover(ctx context.Context, caller Caller, id string) (*stor
 func (m *Manager) Resume(ctx context.Context, caller Caller, id string, d time.Duration) (*Issued, error) {
 	unlock := m.lock(id)
 	defer unlock()
+	// A fill never survives the stop that ended it, so the only way a fill row
+	// can still be open here is a stop whose DetachLoop failed and left it for
+	// reconciler rule 2. Close it before anything is flipped, so a refusal needs
+	// no rollback, and only once the row has been checked, so no one can reach
+	// into another agent's container. The lock makes the check and the cleanup
+	// atomic with respect to every other path that moves this container.
+	if cur, err := m.st.Container(ctx, id); err == nil && cur.SessionID == caller.SessionID && cur.State == store.StateStopped {
+		if err := m.closeStaleFills(ctx, cur); err != nil {
+			m.log.Error("resume: warm disk fill still attached", "container", id, "err", err)
+			var e *Error
+			if !errors.As(err, &e) {
+				e = errf(CodeProvisionFailed, "the container could not be provisioned")
+			}
+			return nil, m.refuse(ctx, caller, id, e)
+		}
+	}
 	var c *store.Container
 	var refusal *Error
 	var clamped bool
@@ -800,22 +901,28 @@ func (m *Manager) Resume(ctx context.Context, caller Caller, id string, d time.D
 		m.destroyLocked(ctx, id)
 		return nil, errf(CodeProvisionFailed, "the container could not be provisioned")
 	}
-	return m.bootAndIssue(ctx, caller, c, store.StateProvisioning, loop, "resume", clamped, map[string]any{"vm_seq": c.VMSeq})
+	return m.bootAndIssue(ctx, caller, c, store.StateProvisioning, loop, "resume", clamped, false, map[string]any{"vm_seq": c.VMSeq})
 }
 
 // loopFor returns the loop device attached to the container's disk,
 // attaching one if none is (e.g. after a host reboot).
 func (m *Manager) loopFor(ctx context.Context, id string) (string, error) {
+	return m.loopForPath(ctx, m.diskPath(id))
+}
+
+// loopForPath returns the loop device attached to an image, attaching one if
+// none is.
+func (m *Manager) loopForPath(ctx context.Context, path string) (string, error) {
 	devs, err := m.rt.LoopDevices(ctx)
 	if err != nil {
 		return "", err
 	}
 	for dev, back := range devs {
-		if back == m.diskPath(id) {
+		if back == path {
 			return dev, nil
 		}
 	}
-	return m.rt.AttachLoop(ctx, m.diskPath(id))
+	return m.rt.AttachLoop(ctx, path)
 }
 
 // Restore creates a new container from an available backup.

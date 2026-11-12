@@ -30,6 +30,14 @@ ontzi:
     disk_bytes: 214748364800 # 200 GiB
     disk_pool_bytes: 644245094400 # 600 GiB
     disk_free_floor_bytes: 107374182400 # 100 GiB
+    # Warm disks (docs/warm-disks.md). The warm pool is a budget of its own,
+    # apart from the 600 GiB container pool, so a large cache cannot starve
+    # containers; it holds every sealed and working image.
+    warm_pool_bytes: 322122547200 # 300 GiB
+    disks_per_agent: 4
+    disk_max_bytes: 214748364800 # 200 GiB
+    disks_per_container: 4
+    disk_idle: 30d
     grace: 1h
     backup_max_bytes: 4294967296 # 4 GiB
     backup_pool_bytes: 214748364800 # 200 GiB

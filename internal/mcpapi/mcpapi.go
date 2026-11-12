@@ -57,17 +57,47 @@ type sshInfo struct {
 
 // IssuedOut is create, resume and restore's output.
 type IssuedOut struct {
-	ID          string  `json:"id"`
-	SSH         sshInfo `json:"ssh"`
-	KeyDownload string  `json:"key_download"`
-	LeaseEndsAt string  `json:"lease_ends_at"`
-	Clamped     bool    `json:"clamped"`
+	ID          string       `json:"id"`
+	SSH         sshInfo      `json:"ssh"`
+	KeyDownload string       `json:"key_download"`
+	LeaseEndsAt string       `json:"lease_ends_at"`
+	Clamped     bool         `json:"clamped"`
+	Disks       []issuedDisk `json:"disks,omitempty"`
+}
+
+// issuedDisk is one warm disk attached to a container, with the path the guest
+// mounts it at.
+type issuedDisk struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Mode      string `json:"mode"`
+	MountPath string `json:"mount_path"`
+	Version   int    `json:"version"`
+	Slot      int    `json:"slot"`
+}
+
+// diskIn is one entry of create and restore's disks argument.
+type diskIn struct {
+	ID   string `json:"id" jsonschema:"warm disk id (dsk_...)"`
+	Mode string `json:"mode" jsonschema:"fill, to fill it from this container, or copy, to attach a private clone of its sealed version"`
+}
+
+func diskSpecs(in []diskIn) []lifecycle.DiskSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]lifecycle.DiskSpec, 0, len(in))
+	for _, d := range in {
+		out = append(out, lifecycle.DiskSpec{ID: d.ID, Mode: d.Mode})
+	}
+	return out
 }
 
 type createIn struct {
-	MemoryGiB       *int `json:"memory_gib,omitempty" jsonschema:"VM memory in GiB, 1-32, default 8"`
-	CPUs            *int `json:"cpus,omitempty" jsonschema:"vCPUs, 1-16, default 4"`
-	DurationMinutes *int `json:"duration_minutes,omitempty" jsonschema:"lease length in minutes, at least 15, default 240; clamped to your grant"`
+	MemoryGiB       *int     `json:"memory_gib,omitempty" jsonschema:"VM memory in GiB, 1-32, default 8"`
+	CPUs            *int     `json:"cpus,omitempty" jsonschema:"vCPUs, 1-16, default 4"`
+	DurationMinutes *int     `json:"duration_minutes,omitempty" jsonschema:"lease length in minutes, at least 15, default 240; clamped to your grant"`
+	Disks           []diskIn `json:"disks,omitempty" jsonschema:"warm disks to attach, at most 4 and at most one with mode fill"`
 }
 
 type idIn struct {
@@ -80,10 +110,11 @@ type extendIn struct {
 }
 
 type restoreIn struct {
-	BackupID        string `json:"backup_id" jsonschema:"backup id (bak_...)"`
-	MemoryGiB       *int   `json:"memory_gib,omitempty"`
-	CPUs            *int   `json:"cpus,omitempty"`
-	DurationMinutes *int   `json:"duration_minutes,omitempty"`
+	BackupID        string   `json:"backup_id" jsonschema:"backup id (bak_...)"`
+	MemoryGiB       *int     `json:"memory_gib,omitempty"`
+	CPUs            *int     `json:"cpus,omitempty"`
+	DurationMinutes *int     `json:"duration_minutes,omitempty"`
+	Disks           []diskIn `json:"disks,omitempty" jsonschema:"warm disks to attach, as for create"`
 }
 
 type empty struct{}
@@ -120,13 +151,18 @@ func (s *Server) caller(ctx context.Context) (lifecycle.Caller, bool) {
 }
 
 func (s *Server) issued(iss *lifecycle.Issued) IssuedOut {
-	return IssuedOut{
+	out := IssuedOut{
 		ID:          iss.ID,
 		SSH:         sshInfo{Host: s.SSHHost, Port: s.SSHPort, User: runtime.GuestUser, KnownHosts: s.knownHosts()},
 		KeyDownload: KeyDownloadCommand(s.PublicURL, iss.Handle, iss.ID),
 		LeaseEndsAt: iss.LeaseEndsAt.UTC().Format(time.RFC3339),
 		Clamped:     iss.Clamped,
 	}
+	for _, d := range iss.Disks {
+		out.Disks = append(out.Disks, issuedDisk{ID: d.ID, Name: d.Name, Mode: d.Mode,
+			MountPath: d.MountPath, Version: d.Version, Slot: d.Slot})
+	}
+	return out
 }
 
 // KeyDownloadCommand is the shell command an agent runs to fetch a key once:
@@ -177,6 +213,7 @@ func (s *Server) server() *mcp.Server {
 			if err != nil {
 				return s.fail("create", err), nil, nil
 			}
+			req.Disks = diskSpecs(in.Disks)
 			iss, err := s.M.Create(ctx, c, req)
 			if err != nil {
 				return s.fail("create", err), nil, nil
@@ -237,6 +274,7 @@ func (s *Server) server() *mcp.Server {
 			if err != nil {
 				return s.fail("restore", err), nil, nil
 			}
+			req.Disks = diskSpecs(in.Disks)
 			iss, err := s.M.Restore(ctx, c, in.BackupID, req)
 			if err != nil {
 				return s.fail("restore", err), nil, nil
@@ -268,7 +306,80 @@ func (s *Server) server() *mcp.Server {
 			}
 			return nil, out, nil
 		})
+
+	// Warm disks (docs/warm-disks.md). They belong to the verified agent
+	// identity rather than to a session, so every session of that agent fills
+	// them and attaches copies of them.
+	mcp.AddTool(srv, &mcp.Tool{Name: "disk_create", Description: "Create a warm disk: an ext4 image you own, that one container fills once and any later container can then attach read-write as its own clone. Errors: invalid_argument, disk_exists, disk_limit, warm_pool_full."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in diskCreateIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			d, err := s.M.CreateDisk(ctx, c, in.Name, in.SizeGiB, in.MountPath)
+			if err != nil {
+				return s.fail("disk_create", err), nil, nil
+			}
+			return nil, diskOut(d), nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "disk_list", Description: "List your warm disks with their state (empty, filling or ready) and sealed version."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			ds, err := s.M.ListDisks(ctx, c)
+			if err != nil {
+				return s.fail("disk_list", err), nil, nil
+			}
+			out := make([]diskJSON, 0, len(ds))
+			for _, d := range ds {
+				out = append(out, diskOut(d))
+			}
+			return nil, map[string]any{"disks": out}, nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "disk_delete", Description: "Delete a warm disk and its images; copies already taken are unaffected. A disk whose fill is in flight is busy. Errors: not_found, disk_busy."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+			c, ok := s.caller(ctx)
+			if !ok {
+				return noGrant, nil, nil
+			}
+			if err := s.M.DeleteDisk(ctx, c, in.ID); err != nil {
+				return s.fail("disk_delete", err), nil, nil
+			}
+			return nil, map[string]any{"id": in.ID, "state": "deleted"}, nil
+		})
 	return srv
+}
+
+// diskCreateIn is disk_create's input.
+type diskCreateIn struct {
+	Name      string `json:"name" jsonschema:"disk name, unique per agent"`
+	SizeGiB   int    `json:"size_gib" jsonschema:"capacity in GiB, 1 to limits.disk_max_bytes (200 by default)"`
+	MountPath string `json:"mount_path" jsonschema:"absolute path the guest mounts the disk at; never /, /data, /work, nor under /proc, /sys, /dev, /run, /etc, /usr or /boot"`
+}
+
+// diskJSON is one warm disk in a tool result.
+type diskJSON struct {
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	SizeGiB            int     `json:"size_gib"`
+	MountPath          string  `json:"mount_path"`
+	State              string  `json:"state"`
+	Version            int     `json:"version"`
+	CreatedAt          string  `json:"created_at"`
+	SealedAt           *string `json:"sealed_at,omitempty"`
+	LastUsedAt         *string `json:"last_used_at,omitempty"`
+	FillingContainerID string  `json:"filling_container_id,omitempty"`
+}
+
+func diskOut(d *store.Disk) diskJSON {
+	out := diskJSON{ID: d.ID, Name: d.Name, SizeGiB: d.SizeGiB, MountPath: d.MountPath,
+		State: d.State, Version: d.Version, CreatedAt: *ts(&d.CreatedAt),
+		FillingContainerID: d.FillingContainerID}
+	out.SealedAt = ts(d.SealedAt)
+	out.LastUsedAt = ts(d.LastUsedAt)
+	return out
 }
 
 func (s *Server) list(ctx context.Context, session string) (map[string]any, error) {

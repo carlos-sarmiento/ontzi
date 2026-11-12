@@ -39,9 +39,10 @@ func main() {
 	cfgPath := flag.String("config", "", "gate config")
 	skipPull := flag.Bool("skip-pull", false, "use the guest image already in ontzi-containerd")
 	cmd := flag.String("cmd", "", "extra command to run in the VM after the checks (e.g. a make check)")
+	warm := flag.Bool("warm", true, "run the warm-disk phase (fill, seal, reflink copy)")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(*cfgPath, *skipPull, *cmd, log); err != nil {
+	if err := run(*cfgPath, *skipPull, *cmd, *warm, log); err != nil {
 		fmt.Println("GATE FAIL:", err)
 		os.Exit(1)
 	}
@@ -60,7 +61,7 @@ func step(name string) func(error) error {
 	}
 }
 
-func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
+func run(cfgPath string, skipPull bool, extra string, warm bool, log *slog.Logger) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -88,6 +89,9 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	}
 	defer st.Close()
 	m := lifecycle.New(cfg, st, rt, alerts{log}, log)
+	// The live service on the same host sweeps every ctr_ VM it has no row
+	// for, which killed gate VMs mid-check whenever its reconciler ticked.
+	m.SetIDPrefix("gate_")
 	if err := m.EnsureDirs(); err != nil {
 		return err
 	}
@@ -106,6 +110,12 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 	mem, cpus, mins := 8, 4, 60
 	req, _ := m.Normalize(&mem, &cpus, &mins)
 
+	if warm {
+		if err := warmGate(ctx, m, st, rt, cfg.DataDir, cfg.ListenSSH, proxyKey.Public, caller, req); err != nil {
+			return err
+		}
+	}
+
 	done := step("create (boot to sshd)")
 	iss, err := m.Create(ctx, caller, req)
 	if err = done(err); err != nil {
@@ -120,8 +130,20 @@ func run(cfgPath string, skipPull bool, extra string, log *slog.Logger) error {
 		if c == nil || c.State != store.StateDestroyed {
 			e = fmt.Errorf("container not destroyed")
 		}
-		if left, _ := rt.VMs(ctx); len(left) > 0 {
-			e = fmt.Errorf("leftover VMs: %v", left)
+		// Only the gate's own VMs: the live service's ctr_ leases share the
+		// namespace and are not leftovers.
+		if all, err := rt.VMs(ctx); err != nil {
+			e = err
+		} else {
+			var left []string
+			for _, v := range all {
+				if strings.HasPrefix(v, "gate_") {
+					left = append(left, v)
+				}
+			}
+			if len(left) > 0 {
+				e = fmt.Errorf("leftover VMs: %v", left)
+			}
 		}
 		if _, err := os.Stat(filepath.Join(cfg.DataDir, "containers", id)); err == nil {
 			e = fmt.Errorf("container dir still present")

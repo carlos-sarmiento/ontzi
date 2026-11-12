@@ -36,6 +36,7 @@ type VMSpec struct {
 	ResolvConf     string      // host path, bind-mounted ro at /etc/resolv.conf
 	Disks          []GuestDisk // warm disks, in slot order
 	DisksList      string      // host path, bind-mounted ro at GuestDisksFile
+	ConsoleLog     string      // host path the guest's stdout and stderr append to; "" discards them
 }
 
 // Runtime is the host interface the lifecycle uses. The containerd

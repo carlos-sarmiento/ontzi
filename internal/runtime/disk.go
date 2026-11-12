@@ -20,8 +20,10 @@ import (
 const (
 	// ficloneIoctl is FS_IOC_FICLONE, _IOW(0x94, 9, int).
 	ficloneIoctl = 0x40049409
-	// fiemapIoctl is FS_IOC_FIEMAP, _IOWR(0x94, 11, struct fiemap).
-	fiemapIoctl = 0xc020940b
+	// fiemapIoctl is FS_IOC_FIEMAP, _IOWR('f', 11, struct fiemap). It is in
+	// the 'f' group, not FICLONE's 0x94: the wrong group gets ENOTTY, and
+	// UnsharedBytes would silently count every copy at its allocated size.
+	fiemapIoctl = 0xc020660b
 
 	fiemapExtentLast   = 0x0001
 	fiemapExtentShared = 0x2000

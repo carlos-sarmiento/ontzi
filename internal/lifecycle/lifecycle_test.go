@@ -553,3 +553,39 @@ func TestExtend(t *testing.T) {
 		t.Fatal("not clamped")
 	}
 }
+
+// TestOrphanSweepKeepsToItsPrefix: ontzi-gate runs on the live host with the
+// "gate_" prefix. The live service must not sweep the gate's VMs (it did,
+// mid-check, on every reconciler tick), and the gate sweeps only its own.
+func TestOrphanSweepKeepsToItsPrefix(t *testing.T) {
+	ctx := context.Background()
+	live := newEnv(t)
+	live.rt.vms["gate_01abc-1"] = true
+	live.rt.netns["gate_01abc-1"] = true
+	live.rt.vms["ctr_01orphan-1"] = true
+	live.m.Reconcile(ctx)
+	live.m.Wait()
+	if !live.rt.vms["gate_01abc-1"] || !live.rt.netns["gate_01abc-1"] {
+		t.Fatal("the live sweep removed the gate's VM")
+	}
+	if live.rt.vms["ctr_01orphan-1"] {
+		t.Fatal("the live sweep kept its own orphan")
+	}
+
+	gate := newEnv(t)
+	gate.m.SetIDPrefix("gate_")
+	iss := gate.create(t, gate.caller("s1"))
+	if !strings.HasPrefix(iss.ID, "gate_") {
+		t.Fatalf("gate container id %s", iss.ID)
+	}
+	gate.rt.vms["ctr_01live-1"] = true
+	gate.rt.vms["gate_01orphan-1"] = true
+	gate.m.Reconcile(ctx)
+	gate.m.Wait()
+	if !gate.rt.vms["ctr_01live-1"] {
+		t.Fatal("the gate's sweep removed a live service VM")
+	}
+	if gate.rt.vms["gate_01orphan-1"] {
+		t.Fatal("the gate's sweep kept its own orphan")
+	}
+}

@@ -93,8 +93,13 @@ type Manager struct {
 	// diskMu orders rule 3's orphan sweep against every change that makes a
 	// warm-disk image file legitimate (claim, seal, discard, delete, create),
 	// so the sweep never reads rows older than the files it lists.
-	diskMu  sync.Mutex
-	dataDir string
+	diskMu sync.Mutex
+	// idPrefix starts every container ID this Manager makes, and is the only
+	// prefix its orphan sweep removes. ontzi-gate shares the host (and
+	// ontzi-containerd's namespace) with the live service, so it uses its
+	// own prefix, or the service's sweep kills the gate's VMs mid-check.
+	idPrefix string
+	dataDir  string
 	// stopWG tracks background stops (revocation hook, reconciler).
 	stopWG       sync.WaitGroup
 	leftoverDirs []string
@@ -102,7 +107,7 @@ type Manager struct {
 
 // New builds a manager. closer may be set later with SetSessionCloser.
 func New(cfg *config.Config, st *store.Store, rt runtime.Runtime, notify Notifier, log *slog.Logger) *Manager {
-	return &Manager{cfg: cfg, st: st, rt: rt, notify: notify, log: log, dataDir: cfg.DataDir}
+	return &Manager{cfg: cfg, st: st, rt: rt, notify: notify, log: log, dataDir: cfg.DataDir, idPrefix: ContainerIDPrefix}
 }
 
 // SetSessionCloser wires the SSH proxy.
@@ -300,7 +305,7 @@ func (m *Manager) Create(ctx context.Context, caller Caller, req CreateRequest) 
 func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateRequest, kind string, backup *store.Backup) (*Issued, error) {
 	now := m.now()
 	lease, clamped := clampLease(now, time.Duration(req.DurationMinutes)*time.Minute, caller.GrantExpiresAt)
-	id := newID("ctr_")
+	id := newID(m.idPrefix)
 	// Lock before the row exists: the reconciler treats an unlocked
 	// provisioning row as left over by a restart.
 	unlock := m.lock(id)
@@ -390,7 +395,7 @@ func (m *Manager) provisionNew(ctx context.Context, caller Caller, req CreateReq
 func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Container, _ string, loop, kind string, clamped bool, attachFills bool, detail map[string]any) (*Issued, error) {
 	id := c.ID
 	fail := func(cause error) (*Issued, error) {
-		m.log.Error("provision failed", "container", id, "vm", c.VMID(), "err", cause)
+		m.log.Error("provision failed", "container", id, "vm", c.VMID(), "err", cause, "console", consoleTail(filepath.Join(m.containerDir(id), "console.log")))
 		m.destroyLocked(ctx, id)
 		return nil, errf(CodeProvisionFailed, "the container could not be provisioned")
 	}
@@ -452,6 +457,7 @@ func (m *Manager) bootAndIssue(ctx context.Context, caller Caller, c *store.Cont
 		HostKey:        filepath.Join(m.containerDir(id), "ssh_host_ed25519_key"),
 		ResolvConf:     resolv,
 		Disks:          guestDisks,
+		ConsoleLog:     filepath.Join(m.containerDir(id), "console.log"),
 	}
 	if len(guestDisks) > 0 {
 		spec.DisksList = m.disksListFile(id)
@@ -1096,4 +1102,29 @@ func (m *Manager) handleRevoked(ctx context.Context, c *store.Container) {
 			return t.UpdateContainer(cur, store.StateProvisioning)
 		})
 	}
+}
+
+// consoleTail is the end of a VM's console log, for the provision-failed log
+// line: the container dir, and the log with it, is gone once destroy runs.
+func consoleTail(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	const max = 4096
+	if len(b) > max {
+		b = b[len(b)-max:]
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// ContainerIDPrefix starts the live service's container IDs.
+const ContainerIDPrefix = "ctr_"
+
+// SetIDPrefix gives this Manager's containers a prefix other than
+// ContainerIDPrefix, so its VMs are invisible to the live service's orphan
+// sweep and the live service's to its own. Only ontzi-gate calls it, before
+// any container exists; the prefix must end in "_" and is not ContainerIDPrefix.
+func (m *Manager) SetIDPrefix(p string) {
+	m.idPrefix = p
 }

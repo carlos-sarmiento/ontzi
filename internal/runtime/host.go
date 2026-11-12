@@ -359,7 +359,14 @@ func (h *Host) StartVM(ctx context.Context, spec VMSpec) error {
 	if err != nil {
 		return fmt.Errorf("runtime: new container: %w", err)
 	}
-	task, err := c.NewTask(ctx, cio.NullIO)
+	creator := cio.NullIO
+	if spec.ConsoleLog != "" {
+		// The guest entrypoint logs why it gave up (a disk that will not
+		// mount, dockerd that never starts) to stderr; without this, a VM
+		// that dies before sshd leaves nothing behind.
+		creator = cio.LogFile(spec.ConsoleLog)
+	}
+	task, err := c.NewTask(ctx, creator)
 	if err != nil {
 		return fmt.Errorf("runtime: new task: %w", err)
 	}

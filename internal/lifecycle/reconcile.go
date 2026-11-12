@@ -222,7 +222,7 @@ func (m *Manager) removeOrphans(ctx context.Context) error {
 		vmIDs[v] = true
 	}
 	for vm := range vmIDs {
-		if liveVM[vm] || !strings.HasPrefix(vm, "ctr_") {
+		if liveVM[vm] || !strings.HasPrefix(vm, m.idPrefix) {
 			continue
 		}
 		if m.provisioningInFlight(containerOf(vm)) {

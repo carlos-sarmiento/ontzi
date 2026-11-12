@@ -23,14 +23,26 @@ import (
 	"github.com/carlos-sarmiento/ontzi/internal/keys"
 	"github.com/carlos-sarmiento/ontzi/internal/lifecycle"
 	"github.com/carlos-sarmiento/ontzi/internal/mcpapi"
-	"github.com/carlos-sarmiento/ontzi/internal/notify"
 	"github.com/carlos-sarmiento/ontzi/internal/runtime"
 	"github.com/carlos-sarmiento/ontzi/internal/sshproxy"
 	"github.com/carlos-sarmiento/ontzi/internal/store"
+	"github.com/carlos-sarmiento/ontzi/internal/telemetry"
 )
 
 // version is set at build time (-ldflags "-X main.version=vYYYY.MM.DD").
 var version = "dev"
+
+// logAlerts logs an operator alert and counts it (ontzi.alerts by title);
+// Grafana alerts on the counter. ontzi sends nothing anywhere else.
+type logAlerts struct {
+	log *slog.Logger
+	tel *telemetry.Telemetry
+}
+
+func (a logAlerts) Alert(ctx context.Context, title, msg string) {
+	a.log.Warn("alert", "title", title, "msg", msg)
+	a.tel.Alert(ctx, title)
+}
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "status" || os.Args[1] == "events") {
@@ -81,8 +93,24 @@ func run(configPath string, log *slog.Logger) error {
 	}
 	defer st.Close()
 
-	alerts := notify.New(cfg.NtfyTopic, log)
-	m := lifecycle.New(cfg, st, rt, alerts, log)
+	hostName, _ := os.Hostname()
+	tel, err := telemetry.New(ctx, cfg.OTLP.BaseURL, version, hostName, 30*time.Second, func(ctx context.Context) (telemetry.Snapshot, error) {
+		sum, err := st.Summarize(ctx, cfg.Limits.VMBaseMiB)
+		return telemetry.Snapshot{ByState: sum.ByState, AllocatedMiB: sum.AllocatedMiB, PoolMiB: int64(cfg.Limits.MemoryPoolGiB) * 1024,
+			BackupsAvailable: sum.BackupsAvailable, BackupBytes: sum.BackupBytes}, err
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		tel.Shutdown(sctx)
+	}()
+	tel.Seed(ctx, lifecycle.AlertTitles)
+	log = slog.New(telemetry.Tee{log.Handler(), tel.Handler})
+
+	m := lifecycle.New(cfg, st, rt, logAlerts{log, tel}, log)
 	if err := m.EnsureDirs(); err != nil {
 		return err
 	}

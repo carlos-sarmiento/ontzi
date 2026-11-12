@@ -67,7 +67,23 @@ type Caller struct {
 	GrantExpiresAt time.Time
 }
 
-// Notifier sends operator alerts (ntfy). It must not block for long.
+// AlertTitles is every title Notifier.Alert is called with. The service
+// exports a counter per title from startup, so a first alert after a restart
+// still shows as an increase; a test keeps the list in step with the code.
+var AlertTitles = []string{
+	"ontzi backup failed",
+	"ontzi could not seal a warm disk",
+	"ontzi could not rename a sealed warm disk",
+	"ontzi destroy failed",
+	"ontzi container disk pool full",
+	"ontzi disk pressure",
+	"ontzi memory pool above 90%",
+	"ontzi removed an orphan",
+	"ontzi: containerd unavailable",
+}
+
+// Notifier raises operator alerts (the service logs and counts them). It
+// must not block for long.
 type Notifier interface {
 	Alert(ctx context.Context, title, message string)
 }

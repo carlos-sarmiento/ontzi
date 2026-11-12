@@ -15,7 +15,10 @@ ontzi:
   cni_conf_dir: /etc/ontzi/cni
   cni_bin_dir: /opt/ontzi/cni/bin
   nameservers: [192.0.2.53]
-  ntfy_topic: https://ntfy.example.com/ontzi
+  # Alloy on the host; ontzi appends /v1/metrics and /v1/logs. Alerts are
+  # Grafana rules over what it receives.
+  otlp:
+    base_url: http://127.0.0.1:4318
   limits:
     session_containers: 8
     memory_pool_bytes: 68719476736 # 64 GiB; sizes are whole GiB

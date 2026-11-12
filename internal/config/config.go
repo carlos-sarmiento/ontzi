@@ -23,21 +23,29 @@ import (
 
 // Config is the ontzi block of the configuration file.
 type Config struct {
-	ListenMCP        string                   `yaml:"listen_mcp"`
-	ListenSSH        string                   `yaml:"listen_ssh"`
-	SSHHost          string                   `yaml:"ssh_host"`
-	PublicOrigin     string                   `yaml:"public_origin"`
-	DataDir          string                   `yaml:"data_dir"`
-	KataConfig       string                   `yaml:"kata_config"`
-	ContainerdSocket string                   `yaml:"containerd_socket"`
-	GuestImage       string                   `yaml:"guest_image"`
-	CNISubnet        string                   `yaml:"cni_subnet"`
-	CNIConfDir       string                   `yaml:"cni_conf_dir"`
-	CNIBinDir        string                   `yaml:"cni_bin_dir"`
-	Nameservers      []string                 `yaml:"nameservers"`
-	NtfyTopic        string                   `yaml:"ntfy_topic"`
-	Limits           Limits                   `yaml:"limits"`
-	Nebartva         *nebartvaresource.Config `yaml:"nebartva"`
+	ListenMCP        string   `yaml:"listen_mcp"`
+	ListenSSH        string   `yaml:"listen_ssh"`
+	SSHHost          string   `yaml:"ssh_host"`
+	PublicOrigin     string   `yaml:"public_origin"`
+	DataDir          string   `yaml:"data_dir"`
+	KataConfig       string   `yaml:"kata_config"`
+	ContainerdSocket string   `yaml:"containerd_socket"`
+	GuestImage       string   `yaml:"guest_image"`
+	CNISubnet        string   `yaml:"cni_subnet"`
+	CNIConfDir       string   `yaml:"cni_conf_dir"`
+	CNIBinDir        string   `yaml:"cni_bin_dir"`
+	Nameservers      []string `yaml:"nameservers"`
+	// OTLP is the host collector (Alloy) metrics and logs go to; alerts are
+	// rules over them there.
+	OTLP     OTLP                     `yaml:"otlp"`
+	Limits   Limits                   `yaml:"limits"`
+	Nebartva *nebartvaresource.Config `yaml:"nebartva"`
+}
+
+// OTLP is the OTLP/HTTP collector client. BaseURL is scheme, host and port;
+// ontzi appends /v1/metrics and /v1/logs.
+type OTLP struct {
+	BaseURL string `yaml:"base_url"`
 }
 
 // Limits are the operator's limits, in the units the code uses.
@@ -235,7 +243,7 @@ func (c *Config) validate() error {
 		{"data_dir", c.DataDir}, {"kata_config", c.KataConfig},
 		{"containerd_socket", c.ContainerdSocket}, {"guest_image", c.GuestImage},
 		{"cni_subnet", c.CNISubnet}, {"cni_conf_dir", c.CNIConfDir},
-		{"cni_bin_dir", c.CNIBinDir}, {"ntfy_topic", c.NtfyTopic},
+		{"cni_bin_dir", c.CNIBinDir}, {"otlp.base_url", c.OTLP.BaseURL},
 	} {
 		if kv.v == "" {
 			return fmt.Errorf("%s is required", kv.k)

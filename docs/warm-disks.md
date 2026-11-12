@@ -137,7 +137,7 @@ guest may not have unmounted the file system.
    clones, so nothing depends on the old version). If the update matches
    no row, the fill is no longer this container's: delete the working
    image and log nothing. On any other `e2fsck` exit, discard with reason
-   `fsck_failed` and send the ntfy alert.
+   `fsck_failed` and log an alert.
 3. Any other stop reason: discard with that reason. In one transaction,
    with the same `WHERE` as the seal, restore the state from `version`,
    clear `filling_container_id`, set `ended_at`, log

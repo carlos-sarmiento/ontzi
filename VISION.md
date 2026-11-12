@@ -12,5 +12,6 @@ let the service clean up.
 ## Non-goals
 
 - A general hosting or preview platform: no inbound ports besides SSH.
-- Long-lived machines or durable storage.
+- Long-lived machines or durable storage, apart from warm disks: caches an
+  agent fills once and copies into later containers (D-05).
 - The default place to build: agents use their own machine unless a job is big.

@@ -27,3 +27,14 @@ The guest kernel has no `io.weight` (no BFQ, no iocost), and a VM shares
 its disk with nothing, so the guest's default runtime `runc-noweight`
 drops the weights rather than refusing the container; no custom kernel.
 The guest's dockerd pulls through `registry-mirror.example.com`, as the host does.
+
+## D-05: warm disks are generic and owned by the agent
+
+Ontzi stays project-agnostic: nothing a project caches goes into the
+guest image or the service. An agent creates a warm disk, names the path
+the guest mounts it at, fills it by attaching it to a VM of its own, and
+later containers get a private copy of the sealed result. The disk
+belongs to the agent identity, so any of its sessions can use it. This
+amends project-spec (Out of Scope, FR-2b, Decisions) and VISION's
+durable-storage non-goal for warm disks only. Design:
+`docs/warm-disks.md`, part of the implementation plan.

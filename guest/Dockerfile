@@ -6,7 +6,15 @@
 # apply. Floating tags only.
 FROM fedora:latest
 
-RUN dnf -y install --setopt=install_weak_deps=False \
+# CI may point NPM_CONFIG_REGISTRY at a package cache;
+# corepack fetches pnpm through it. A build argument only, so the image keeps
+# the public registry.
+ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+# CI passes the UTC ISO week (guest-image.yml), so the shared layer cache
+# reruns this dnf install, with current Fedora updates, once a week.
+ARG PACKAGES_WEEK=
+RUN echo "guest packages for week ${PACKAGES_WEEK:-unset}" \
+    && dnf -y install --setopt=install_weak_deps=False \
         openssh-server openssh-clients moby-engine docker-compose docker-buildx iptables-nft tini jq sudo \
         golang rust cargo uv nodejs nodejs-corepack \
         git make gcc gcc-c++ tar zstd xz procps-ng iproute util-linux e2fsprogs \
@@ -14,7 +22,8 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     && dnf clean all \
     && alternatives --set iptables /usr/sbin/iptables-nft \
     && COREPACK_HOME=/usr/local/share/corepack corepack enable pnpm \
-    && COREPACK_HOME=/usr/local/share/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare pnpm@latest --activate \
+    && COREPACK_HOME=/usr/local/share/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        COREPACK_NPM_REGISTRY="${NPM_CONFIG_REGISTRY%/}" corepack prepare pnpm@latest --activate \
     && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
 COPY sshd_config /etc/ssh/sshd_config

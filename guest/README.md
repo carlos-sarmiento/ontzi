@@ -2,7 +2,11 @@
 
 `ghcr.io/carlos-sarmiento/ontzi-guest:latest`: the root filesystem of every
 Ontzi build VM. Built and pushed by CI on
-changes under `guest/`, weekly (Fedora updates), and on demand.
+pushes to main that change `guest/` and weekly on Monday. The weekly run
+picks up Fedora updates: the dnf layer is keyed to the ISO week, so the shared
+layer cache cannot hold it longer. A manual dispatch builds without
+publishing (a cross-host cache test); to republish, push to main or wait for
+Monday.
 
 Fedora with sshd, Docker (`moby-engine`, iptables-nft backend), Go, Rust,
 uv, Node.js and pnpm (corepack, prepared at build), git, make and gcc. Login

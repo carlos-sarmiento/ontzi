@@ -10,7 +10,7 @@ FROM fedora:latest
 # corepack fetches pnpm through it. A build argument only, so the image keeps
 # the public registry.
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
-# CI passes the UTC ISO week (guest-image.yml), so the shared layer cache
+# CI may pass the UTC ISO week, so a shared layer cache
 # reruns this dnf install, with current Fedora updates, once a week.
 ARG PACKAGES_WEEK=
 RUN echo "guest packages for week ${PACKAGES_WEEK:-unset}" \
@@ -28,8 +28,7 @@ RUN echo "guest packages for week ${PACKAGES_WEEK:-unset}" \
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/sbin/ontzi-guest-init
-# Docker: runc without block-I/O weights as the default runtime, and pulls
-# through registry-mirror.example.com as on the host (README).
+# Docker: runc without block-I/O weights as the default runtime (README).
 COPY daemon.json /etc/docker/daemon.json
 COPY runc-noweight /usr/local/libexec/ontzi/runc-noweight
 # The login user owns corepack's cache: pnpm unpacks its native binary

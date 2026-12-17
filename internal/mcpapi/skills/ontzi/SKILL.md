@@ -1,17 +1,17 @@
 ---
 name: ontzi
-description: Lease a disposable build VM (Kata microVM with Docker and a 200 GiB /work disk) from Ontzi on the build host and use it over SSH for big jobs such as full test suites and heavy builds. Use when a job is too big for your own machine or needs Docker with real disk; not for ordinary builds.
+description: Lease a disposable build VM (Kata microVM with Docker and a 200 GiB /work disk) from Ontzi on the Ontzi host and use it over SSH for big jobs such as full test suites and heavy builds. Use when a job is too big for your own machine or needs Docker with real disk; not for ordinary builds.
 ---
 
 # Ontzi build VMs
 
-Ontzi lends you a disposable Linux VM on the build host: Fedora with Docker, Go,
+Ontzi lends you a disposable Linux VM on the Ontzi host: Fedora with Docker, Go,
 Rust and cargo, uv, Node with pnpm, git, make and gcc, 8 GiB and 4 vCPUs by
 default (up to 32 GiB and 16 vCPUs), and `/work` on a 200 GiB disk. You
 reach it over SSH as `build`, a regular user with passwordless `sudo` and
 the `docker` group: run things as you would on your own machine, and use
 `sudo` only where they would need it there. Docker data lives on the same
-disk; pulls go through the `registry-mirror.example.com` mirror.
+disk.
 
 ## When to use it
 

@@ -57,7 +57,7 @@ type HostPaths struct {
 	ShimSockets   string // /run/containerd/s
 }
 
-// DefaultHostPaths are the build host's paths.
+// DefaultHostPaths are the host's paths.
 var DefaultHostPaths = HostPaths{
 	KataVM:        "/run/vc/vm",
 	KataSandboxes: "/run/vc/sbs",
@@ -77,7 +77,7 @@ type HostConfig struct {
 	Paths            HostPaths
 }
 
-// Host is the real runtime on the build host.
+// Host is the real runtime on the Ontzi host.
 type Host struct {
 	cfg    HostConfig
 	client *containerd.Client
@@ -310,7 +310,8 @@ func SpecOpts(spec VMSpec, image containerd.Image) []oci.SpecOpts {
 		oci.WithImageConfig(image),
 		oci.WithHostname(spec.VMID),
 		oci.WithPrivileged,
-		// The loop devices only; never oci.WithHostDevices (R3).
+		// The loop devices only; never oci.WithHostDevices, which would hand the
+		// guest every host device.
 		oci.WithDevices(spec.LoopDevice, GuestDataDevice, "rwm"),
 		oci.WithMemoryLimit(uint64(spec.MemoryGiB) << 30),
 		oci.WithCPUCFS(int64(spec.CPUs)*100000, 100000),

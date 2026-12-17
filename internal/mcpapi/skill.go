@@ -16,7 +16,7 @@ import (
 // SkillURI is the companion skill's resource URI (SEP-2640 skill://).
 const SkillURI = "skill://ontzi/SKILL.md"
 
-const skillDescription = "Lease a disposable build VM (Kata microVM with Docker and a 200 GiB /work disk) from Ontzi on the build host and use it over SSH for big jobs such as full test suites and heavy builds. Use when a job is too big for your own machine or needs Docker with real disk; not for ordinary builds."
+const skillDescription = "Lease a disposable build VM (Kata microVM with Docker and a 200 GiB /work disk) from Ontzi on the Ontzi host and use it over SSH for big jobs such as full test suites and heavy builds. Use when a job is too big for your own machine or needs Docker with real disk; not for ordinary builds."
 
 //go:embed skills/ontzi/SKILL.md
 var skill []byte

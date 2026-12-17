@@ -4,15 +4,15 @@ A warm disk is a disk image an agent fills once and then attaches, as a
 private copy, to later containers, so that a build starts with its caches
 in place. Ontzi knows nothing about what is on it: the agent chooses the
 size and the path the guest mounts it at, and fills it with its own job.
-Decision D-05 records the design decisions; project-spec.md (FR-2b, Storage)
-and VISION.md carry the exception to ephemeral, session-owned storage.
+Decision D-05 records the design decisions; VISION.md carries the
+exception to ephemeral, session-owned storage.
 
 ## Model
 
 - A warm disk belongs to the verified agent identity that created it
   (`Caller.Agent`), not to a session: any session of that agent can fill
   it or attach copies of it. Another agent gets `not_found`. This is the
-  one resource not owned by a session (FR-2b).
+  one resource not owned by a session.
 - It has a `name` (unique per agent), a size, a `mount_path` and one
   sealed version at most. Copies are taken from the sealed version only.
 - A **fill** attaches a working image to one container. The fill ends when
@@ -88,7 +88,7 @@ binds, so a warm disk there replaces the data disk's `/data/docker`.
 
 ### Create With Disks
 
-Within the plan's create steps:
+Within the create steps:
 
 1. Step 1 also checks each disk: owned by the caller's agent, state as the
    mode needs, and room in the warm pool (below) for a working image.
@@ -120,7 +120,7 @@ A failed create runs the destroy steps, which discard any fill.
 
 ### Stop
 
-The plan's stop steps run unchanged, under the container lock, as stop
+The stop steps run unchanged, under the container lock, as stop
 already does. The fill ends after the VM is gone:
 after the teardown step, which may SIGKILL the task after 30 s, so the
 guest may not have unmounted the file system.
@@ -161,7 +161,7 @@ filled it (the `container_disks` row with mode `fill` and the latest
    with reason `interrupted` (the service died during the fill's stop).
    `provisioning`, `running` and `stopping` are left alone: a live VM or a
    stop in progress owns the fill, and stop's own seal or discard ends it.
-   At startup, the plan's recovery re-runs Stop for every `stopping` row
+   At startup, recovery re-runs Stop for every `stopping` row
    (resuming from its step 2), and that Stop seals or discards the fill
    itself; a `provisioning` row's recovery runs the destroy steps, which
    discard it. This rule catches what remains: a container that reached
@@ -196,7 +196,7 @@ filled it (the `container_disks` row with mode `fill` and the latest
   on `released` and only after a clean `e2fsck`; discard on every other
   reason; resume reattaches copies and no fill; takeover moves copies;
   each reconciler case, including a crash between row update and rename.
-- Gate on the build host: `xfs_info /var/lib` shows `reflink=1`; a 200 GiB
+- Gate on the host: `xfs_info /var/lib` shows `reflink=1`; a 200 GiB
   sealed image clones in under a second and counts near 0 unshared bytes;
   a fill VM writes a marker, is released, and a copy VM sees it at the
   chosen path while its own write does not reach the sealed version; two

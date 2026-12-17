@@ -31,8 +31,7 @@ and the `docker` group, which owns `/work`. Its init runs as root.
    mount fails the boot: an agent that asked for its cache at a path must
    not get a silently empty directory there.
 5. Start `dockerd` and wait for it. `/etc/docker/daemon.json` makes
-   `runc-noweight` the default runtime and pulls through the mirror
-   `registry-mirror.example.com`, as the host's Docker does.
+   `runc-noweight` the default runtime.
 6. `exec sshd -D`.
 
 ## Files ontzi bind-mounts

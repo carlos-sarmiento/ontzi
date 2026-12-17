@@ -1,6 +1,6 @@
 // Package runtime drives the host side of a container: its disk image and
 // loop device, network namespace and CNI, and the Kata VM through ontzi's
-// containerd. Everything here runs only on the build host as root.
+// containerd. Everything here runs only on the Ontzi host as root.
 package runtime
 
 import (

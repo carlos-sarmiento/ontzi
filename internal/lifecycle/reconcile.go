@@ -14,7 +14,7 @@ import (
 	"github.com/carlos-sarmiento/ontzi/internal/store"
 )
 
-// Reconcile runs one reconciler pass, in the plan's order.
+// Reconcile runs one reconciler pass, in a fixed order.
 func (m *Manager) Reconcile(ctx context.Context) error {
 	var errs []error
 	note := func(step string, err error) {

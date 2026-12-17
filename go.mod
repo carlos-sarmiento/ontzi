@@ -3,7 +3,7 @@ module github.com/carlos-sarmiento/ontzi
 go 1.27.4
 
 require (
-	github.com/carlos-sarmiento/nebartva/go/nebartvaresource v1.4.0
+	github.com/carlos-sarmiento/nebartva/go/nebartvaresource v1.5.0
 	github.com/containerd/containerd/api v1.12.0
 	github.com/containerd/containerd/v2 v2.4.2
 	github.com/containerd/errdefs v1.0.0

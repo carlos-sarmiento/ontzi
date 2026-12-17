@@ -21,7 +21,8 @@ const (
 // Payload is the payload of both capabilities: empty.
 func Payload() map[string]string { return map[string]string{} }
 
-// Policy is every ontzi decision's policy (R9).
+// Policy is every ontzi decision's policy: session-scoped grants only, never
+// standing ones.
 var Policy = nr.DecisionPolicy{RequireSessionScope: true, RefuseStanding: true}
 
 // Capability returns the capability struct for a type.
@@ -58,7 +59,7 @@ func ValidationPolicy() (nr.ValidationPolicy, error) {
 	return nr.GrantTablePolicy(map[string]nr.GrantPolicy{
 		CapUse: {
 			Payload: Payload(), Title: "Use Ontzi build VMs",
-			Summary: "Lease disposable Kata microVM build containers (with Docker) on the build host for this session, reachable over SSH. The session's VMs stop when the grant ends.",
+			Summary: "Lease disposable Kata microVM build containers (with Docker) on the Ontzi host for this session, reachable over SSH. The session's VMs stop when the grant ends.",
 			Scopes:  []string{nr.ScopeSession}, Standing: nr.StandingForbidden,
 			MaxTTLSeconds: MaxTTL, ApprovalOptions: presets,
 		},

@@ -1,4 +1,4 @@
-// Command ontzi-gate runs the Phase 1 gate on the build host: the real runtime
+// Command ontzi-gate runs the acceptance gate on the host: the real runtime
 // (ontzi-containerd, Kata, CNI, loop disk, guest image) driven by the real
 // lifecycle and SSH proxy, without Nebartva. Run as root with a config whose
 // data_dir is a scratch directory; it never touches another container.
@@ -195,7 +195,6 @@ func run(cfgPath string, skipPull bool, extra string, warm bool, log *slog.Logge
 		{"guest kernel differs from host", "uname -r", ""},
 		{"login is a regular user with sudo", "printf '%s:%s ' \"$(id -un)\" \"$(id -u)\"; sudo -n id -u", runtime.GuestUser + ":2000 0"},
 		{"no io.weight, weighted containers start", "test ! -e /sys/fs/cgroup/io.weight && docker run --rm --blkio-weight 10 busybox true && echo weight-ok", "weight-ok"},
-		{"pulls use the mirror", "docker info --format '{{.RegistryConfig.Mirrors}}'", "registry-mirror.example.com"},
 		{"data disk is virtio-blk at /data", "readlink -f /sys/dev/block/$(printf '%d:%d' 0x$(stat -c %t /dev/ontzi-data) 0x$(stat -c %T /dev/ontzi-data))/device/driver; findmnt -no SOURCE,FSTYPE /data", "virtio_blk"},
 		{"/work and docker on the disk", "findmnt -no FSTYPE /work; findmnt -no FSTYPE /var/lib/docker", "ext4"},
 		{"limits", "ulimit -n; cat /proc/sys/kernel/threads-max", "1048576"},

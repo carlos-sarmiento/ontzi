@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-version=$(python3 scripts/release.py version)
+version=$(cat VERSION)
 rm -rf dist
 mkdir -p dist
 stage=$(mktemp -d)

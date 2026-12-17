@@ -1,6 +1,5 @@
 // Package lifecycle is ontzi's container state machine: create, stop,
-// destroy, takeover, resume and restore, following the implementation plan's
-// step lists. It owns the per-container directories under data_dir.
+// destroy, takeover, resume and restore. It owns the per-container directories under data_dir.
 package lifecycle
 
 import (

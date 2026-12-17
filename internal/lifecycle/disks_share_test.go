@@ -8,7 +8,7 @@ import (
 	"github.com/carlos-sarmiento/ontzi/internal/store"
 )
 
-// TestDisksAreSharedAcrossOneAgentsSessions is FR-2b's one exception to
+// TestDisksAreSharedAcrossOneAgentsSessions is the one exception to
 // session-owned storage: a disk belongs to the agent, so any session of that
 // agent fills it and any other session copies what that fill sealed.
 func TestDisksAreSharedAcrossOneAgentsSessions(t *testing.T) {

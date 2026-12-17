@@ -1,7 +1,7 @@
 #!/bin/bash
-# Ontzi guest init, run under tini. Order is fixed by the implementation
-# plan: cgroup2, threads-max, data disk, docker dir, warm disks, dockerd,
-# sshd.
+# Ontzi guest init, run under tini. Each step depends on the one before it,
+# so the order is fixed: cgroup2, threads-max, data disk, docker dir, warm
+# disks, dockerd, sshd.
 set -euo pipefail
 
 log() { echo "ontzi-guest: $*" >&2; }
